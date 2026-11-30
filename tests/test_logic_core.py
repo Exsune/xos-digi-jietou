@@ -223,6 +223,18 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(text_render.render_mermaid(circuit).startswith("flowchart LR"))
         self.assertIn('"gates"', text_render.render_json(circuit))
 
+    def test_mermaid_ids_avoid_reserved_names(self):
+        """A variable may be called G1, n1 or end: none may clash with an id."""
+        circuit = core.build_circuit(
+            core.simplify(core.parse("G1 & n1 | end"), "basic"),
+            expression="x",
+            gates_allowed=list(core.GATE_TYPES),
+        )
+        text = text_render.render_mermaid(circuit)
+        ids = [ln.strip().split("[")[0].rstrip("(") for ln in text.splitlines()[1:]]
+        self.assertEqual(len(ids), len(set(ids)), f"duplicate node id in\n{text}")
+        self.assertEqual(text.count("-->"), len(circuit.gates) * 2 + len(circuit.inputs) - 1)
+
     def test_mermaid_graph_is_connected(self):
         """Every node must have an edge: a gate with no outgoing edge means the
         graph silently drops the netlist, which is what -f mermaid once did."""
@@ -243,7 +255,7 @@ class RenderTests(unittest.TestCase):
                     declared.add(line.split("[")[0].rstrip("("))
             self.assertEqual(declared - linked, set(), f"{text!r}: orphan nodes")
             self.assertEqual(
-                len(circuit.gates), len([n for n in declared if n.startswith("G")]), text
+                len(circuit.gates), len([n for n in declared if n.startswith("g_")]), text
             )
 
 

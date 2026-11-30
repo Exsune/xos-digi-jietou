@@ -74,7 +74,7 @@ python scripts/generate_circuit.py "a & ~a | b" --check
 | `--max-gates` | 整数 | 不限 | 门数上限 |
 | `--max-levels` | 整数 | 不限 | 逻辑深度上限 |
 | `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量名大小写规范化 |
-| `--symbols` | `gb` / `ansi` | `gb` | 门符号：国标(GB/T 4728) / 国际通用(IEEE) |
+| `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 纸面黑白 / 深色 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 输出格式，可逗号组合 |
 | `-o/--out` | 路径 | stdout | 输出文件或目录 |

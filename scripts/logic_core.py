@@ -785,8 +785,11 @@ class _Mapper:
         gates_allowed: Sequence[str],
         allow_input_inversion: bool,
         allow_constants: bool = True,
+        reserved: Sequence[str] = (),
     ) -> None:
         self.allowed = set(gates_allowed)
+        # internal nets must not shadow a user variable: "n1" is a legal name
+        self.reserved = set(reserved)
         self.input_inversion = allow_input_inversion
         self.allow_constants = allow_constants
         self.gates: list[Gate] = []
@@ -798,8 +801,11 @@ class _Mapper:
 
     # -- primitives ---------------------------------------------------------
     def _fresh(self) -> str:
-        self._counter += 1
-        return f"n{self._counter}"
+        while True:
+            self._counter += 1
+            name = f"n{self._counter}"
+            if name not in self.reserved:
+                return name
 
     def emit(self, gtype: str, pins: Sequence[Pin], reuse: bool = True) -> str:
         key = (gtype, tuple(pins))
@@ -817,8 +823,11 @@ class _Mapper:
                 "constant logic levels are disabled but the expression needs one"
             )
         if value not in self._const_nets:
-            self._const_counter += 1
-            name = f"k{self._const_counter}"
+            while True:
+                self._const_counter += 1
+                name = f"k{self._const_counter}"
+                if name not in self.reserved:
+                    break
             self._const_nets[value] = name
             self.constants[name] = value
         return self._const_nets[value]
@@ -995,7 +1004,9 @@ def build_circuit(
     if not allowed:
         raise LogicError("the gate set is empty; allow at least one gate type")
 
-    mapper = _Mapper(allowed, allow_input_inversion, allow_constants)
+    mapper = _Mapper(
+        allowed, allow_input_inversion, allow_constants, reserved=variables_of(tree)
+    )
     inputs = list(variables) if variables is not None else variables_of(tree)
 
     sop_terms = _as_sop_terms(tree)

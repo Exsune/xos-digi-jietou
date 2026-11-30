@@ -197,10 +197,20 @@ def main(argv: list[str] | None = None) -> int:
             warnings.append("--form is ignored with --simplify none")
         if args.var_case != "keep":
             fn = str.upper if args.var_case == "upper" else str.lower
-            tree = core.rename_vars(tree, fn)
+            renamed = core.rename_vars(tree, fn)
+            kept = core.variables_of(renamed)
+            if len(kept) != len(names):
+                # a and A both become A: the circuit would implement a different
+                # function, and the self-check compares against the renamed tree
+                raise Fail(
+                    f"--var-case {args.var_case} would merge distinct variables "
+                    f"(got {len(names)} inputs, {len(kept)} after renaming); "
+                    "use --var-case keep or rename the variables in the expression"
+                )
+            tree = renamed
             # the renamed tree is what gets built, so the input order must come
             # from it: keeping the old names leaves circuit.inputs empty
-            names = core.variables_of(tree)
+            names = kept
 
         simplified = core.simplify(tree, args.simplify, form)
         if core.has_xor(simplified) and "XOR" not in gates:

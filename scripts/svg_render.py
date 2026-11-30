@@ -245,6 +245,58 @@ class Layout:
     def _separate_pin_rows(self) -> None:
         """Keep a gate pin off another signal's row.
 
+        When a pin lands on a foreign row, the wire arriving from far above runs
+        along that row and merges with the other net's wire: one line with a
+        branch instead of two wires. Shift the gate to the nearest offset that
+        clears every row, and leave it alone if no offset helps.
+        """
+        rows = [n.cy for n in self.nodes.values() if n.kind != "gate"]
+        column: dict[str, list] = {}
+        for col in self.levels:
+            for nid in col:
+                column[nid] = col
+
+        def pins(node, shift: float) -> list[float]:
+            n = len(node.gate.inputs)
+            return [node.y + shift + node.h * (i + 1) / (n + 1) for i in range(n)]
+
+        for node in list(self.nodes.values()):
+            if node.gate is None:
+                continue
+            sources = [self.signal_node.get(pin.sig) for pin in node.gate.inputs]
+            own_rows = [self.nodes[s].cy for s in sources if s in self.nodes]
+
+            def clearance(shift: float) -> float:
+                best = 99.0
+                for py in pins(node, shift):
+                    for row in rows:
+                        if any(abs(row - mine) < 0.5 for mine in own_rows):
+                            continue
+                        best = min(best, abs(row - py))
+                return best
+
+            mates = [self.nodes[n] for n in column.get(node.nid, []) if n != node.nid]
+
+            def fits(shift: float) -> bool:
+                top, bot = node.y + shift, node.y + shift + node.h
+                return all(bot <= m.y or top >= m.y + m.h for m in mates)
+
+            base = clearance(0.0)
+            if base >= 9.0:
+                continue
+            best = (base, 0.0)
+            for shift in (11.0, -11.0, 22.0, -22.0, 33.0, -33.0):
+                if not fits(shift):
+                    continue
+                cand = clearance(shift)
+                if cand > best[0]:
+                    best = (cand, shift)
+            node.y += best[1]
+
+    # -- coordinates --------------------------------------------------------
+    def _separate_pin_rows(self) -> None:
+        """Keep a gate pin off another signal's row.
+
         When a pin lands on a foreign row, the wire coming from far above runs
         along that row and merges with the other net's wire: one line with a
         branch instead of two wires. Nudging the gate is enough to split them.
@@ -260,7 +312,7 @@ class Layout:
                     src = self.nodes.get(self.signal_node.get(pin.sig, ""))
                     if src is None or abs(src.cy - py) <= 8:
                         continue  # the wire is short: nothing to separate
-                    if not any(abs(row - py) < 5 for row in rows):
+                    if not any(abs(row - py) < 8 for row in rows):
                         continue
                     node.y += 11.0
                     moved = True
@@ -571,7 +623,7 @@ class Router:
     def _find_hops(self) -> None:
         verticals = [(i, s) for i, s in enumerate(self.segs) if s.kind == "v"]
         self.hops = {}
-        gap = HOP_R + 6  # a hop may sit close to a corner, but not on one
+        gap = HOP_R + 3  # a hop may sit close to a corner, but not on one
         for idx, s in enumerate(self.segs):
             if s.kind != "h":
                 continue

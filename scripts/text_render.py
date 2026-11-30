@@ -72,32 +72,36 @@ def render_mermaid(circuit: Circuit) -> str:
 
     lines = ["flowchart LR"]
     for name in circuit.inputs:
-        lines.append(f'    {_id(name)}(["{name}"])')
+        lines.append(f'    {_nid("in", name)}(["{name}"])')
     for net, value in circuit.constants.items():
-        lines.append(f'    {_id(net)}[["{value}"]]')
+        lines.append(f'    {_nid("in", net)}[["{value}"]]')
     for g in circuit.gates:
-        lines.append(f'    {_id(g.gid)}["{g.type}"]')
+        lines.append(f'    {_nid("g", g.gid)}["{g.type}"]')
     declared = set(circuit.inputs) | set(circuit.constants)
     for g in circuit.gates:
         # a driven net that feeds another gate gets its own node, so the graph
         # reads gate -> net -> gate instead of skipping the signal name
         if g.output not in declared and g.output not in out_nets:
-            lines.append(f'    {_id(g.output)}(["{g.output}"])')
+            lines.append(f'    {_nid("net", g.output)}(["{g.output}"])')
             declared.add(g.output)
+
+    def sig_node(net: str) -> str:
+        # inputs and constants live in the "in" namespace, driven nets in "net"
+        return _nid("net", net) if net in producer else _nid("in", net)
 
     for g in circuit.gates:
         for pin in g.inputs:
             label = f'|"~{pin.sig}"|' if pin.inv else ""
-            lines.append(f"    {_id(pin.sig)} -->{label} {_id(g.gid)}")
+            lines.append(f"    {sig_node(pin.sig)} -->{label} {_nid('g', g.gid)}")
         if g.output not in out_nets:
-            lines.append(f"    {_id(g.gid)} --> {_id(g.output)}")
+            lines.append(f"    {_nid('g', g.gid)} --> {_nid('net', g.output)}")
     for out in circuit.outputs:
         label = '|"~"|' if out.inv else ""
         # the final net is driven by the last gate, which carries its name; the
         # arrow must start at the gate or the output node floats on its own
-        start = _id(producer[out.sig]) if out.sig in producer else _id(out.sig)
+        start = _nid("g", producer[out.sig]) if out.sig in producer else _nid("in", out.sig)
         name = str(circuit.constants[out.sig]) if out.sig in circuit.constants else out.sig
-        lines.append(f"    {start} -->{label} {_id('out_' + out.sig)}([\"{name}\"])")
+        lines.append(f"    {start} -->{label} {_nid('out', out.sig)}([\"{name}\"])")
     return "\n".join(lines) + "\n"
 
 
@@ -127,6 +131,12 @@ def render_json(circuit: Circuit) -> str:
         "warnings": circuit.warnings,
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def _nid(prefix: str, name: str) -> str:
+    """Namespaced node id: a variable called G1 or n1 must not collide with a
+    gate or an internal net, and mermaid keywords must not swallow the id."""
+    return f"{prefix}_{_id(name)}"
 
 
 MERMAID_RESERVED = {
