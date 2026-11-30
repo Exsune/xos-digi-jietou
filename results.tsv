@@ -1,3 +1,0 @@
-timestamp	commit	skill	round	old_score	new_score	status	dim_changed	delta	note	eval_mode	judge_count
-2026-11-30T22:52	7be848b	xos-digi-jietou	0	-	60.00	baseline	-	-	基线：dim4=0（无检查点）、dim3 无退出码分支、dim8a 受 mermaid 断图拖累	full_test	2
-2026-11-30T23:20	f4623ee	xos-digi-jietou	1-5	60.00	68.80	keep	dim3,dim4,dim8,dim9	+8.80	5 轮：检查点、失败表、反例配对；修 mermaid 断图/var-case 崩溃/别名/跳线间距/输出命名	full_test	4

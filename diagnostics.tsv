@@ -1,7 +1,0 @@
-模块	维度	子分	文件	行号	详情
-SkillOps	dim6	3.0	SKILL.md	-	YAML 合法，3 个 references 全部被引用，无断裂路径
-EvoSkill	dim3	-	-	-	无历史振荡（首次优化）
-HASP	dim5	3.0	SKILL.md	-	软化词 0 处（建议/可考虑/根据情况/可能等均无）
-CASCADE	dim6	-	SKILL.md	-	外部引用 0 条，无过时风险
-Distill	dim7b	2.0	references/*	-	3 个 references 均被引用，F_approx 全部 <= 0.06，核心资产
-Sentinel	dim10	2.0	全部	-	五类检测 0 命中
