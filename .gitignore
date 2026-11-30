@@ -10,6 +10,9 @@ dist/
 *.skill
 out/
 
+# Reports produced by tooling runs, not part of the skill
+*_report.json
+
 # Editors / OS
 .DS_Store
 Thumbs.db

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unittest
 
@@ -10,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import logic_core as core  # noqa: E402
 import svg_render  # noqa: E402
+import text_render  # noqa: E402
 import text_render  # noqa: E402
 
 EXPRESSIONS = [
@@ -214,6 +216,29 @@ class RenderTests(unittest.TestCase):
         self.assertIn("G1", text_render.render_text(circuit))
         self.assertTrue(text_render.render_mermaid(circuit).startswith("flowchart LR"))
         self.assertIn('"gates"', text_render.render_json(circuit))
+
+    def test_mermaid_graph_is_connected(self):
+        """Every node must have an edge: a gate with no outgoing edge means the
+        graph silently drops the netlist, which is what -f mermaid once did."""
+        edge = re.compile(r"^(\w+)\s*-->\s*(?:\|\"[^\"]*\"\|\s*)?(\w+)")
+        for text in ("a & b | c & d", "a ^ b ^ cin", "~a & b", "a", "1"):
+            circuit = core.build_circuit(
+                core.simplify(core.parse(text), "basic"),
+                expression=text,
+                gates_allowed=list(core.GATE_TYPES),
+            )
+            declared, linked = set(), set()
+            for line in text_render.render_mermaid(circuit).splitlines()[1:]:
+                line = line.strip()
+                m = edge.match(line)
+                if m:
+                    linked.update(m.groups())
+                elif line:
+                    declared.add(line.split("[")[0].rstrip("("))
+            self.assertEqual(declared - linked, set(), f"{text!r}: orphan nodes")
+            self.assertEqual(
+                len(circuit.gates), len([n for n in declared if n.startswith("G")]), text
+            )
 
 
 if __name__ == "__main__":

@@ -60,32 +60,44 @@ def render_text(circuit: Circuit) -> str:
 
 
 def render_mermaid(circuit: Circuit) -> str:
-    """Mermaid flowchart, renders directly on GitHub."""
+    """Mermaid flowchart, renders directly on GitHub.
+
+    Every net gets its own node so the graph stays connected: a gate feeds the
+    net it drives, and that net feeds its consumers. Drawing pin -> gate only
+    (the earlier behaviour) left every gate output dangling.
+    """
+    producer = {g.output: g.gid for g in circuit.gates}
+    out_nets = {p.sig for p in circuit.outputs}
+    consumed = {pin.sig for g in circuit.gates for pin in g.inputs}
+
     lines = ["flowchart LR"]
-    produced = {g.output for g in circuit.gates}
     for name in circuit.inputs:
         lines.append(f'    {_id(name)}(["{name}"])')
     for net, value in circuit.constants.items():
         lines.append(f'    {_id(net)}[["{value}"]]')
     for g in circuit.gates:
         lines.append(f'    {_id(g.gid)}["{g.type}"]')
-    seen = set(circuit.inputs) | set(circuit.constants)
+    declared = set(circuit.inputs) | set(circuit.constants)
+    for g in circuit.gates:
+        # a driven net that feeds another gate gets its own node, so the graph
+        # reads gate -> net -> gate instead of skipping the signal name
+        if g.output not in declared and g.output not in out_nets:
+            lines.append(f'    {_id(g.output)}(["{g.output}"])')
+            declared.add(g.output)
+
     for g in circuit.gates:
         for pin in g.inputs:
-            if pin.sig not in produced and pin.sig not in seen:
-                lines.append(f'    {_id(pin.sig)}(["{pin.sig}"])')
-                seen.add(pin.sig)
-    for g in circuit.gates:
-        for pin in g.inputs:
-            if pin.inv:
-                lines.append(f'    {_id(pin.sig)} -->|"~{pin.sig}"| {_id(g.gid)}')
-            else:
-                lines.append(f"    {_id(pin.sig)} --> {_id(g.gid)}")
+            label = f'|"~{pin.sig}"|' if pin.inv else ""
+            lines.append(f"    {_id(pin.sig)} -->{label} {_id(g.gid)}")
+        if g.output not in out_nets:
+            lines.append(f"    {_id(g.gid)} --> {_id(g.output)}")
     for out in circuit.outputs:
-        if out.inv:
-            lines.append(f'    {_id(out.sig)} -->|"~"| {_id("out_" + out.sig)}(["{out.sig}"])')
-        else:
-            lines.append(f'    {_id(out.sig)} --> {_id("out_" + out.sig)}(["{out.sig}"])')
+        label = '|"~"|' if out.inv else ""
+        # the final net is driven by the last gate, which carries its name; the
+        # arrow must start at the gate or the output node floats on its own
+        start = _id(producer[out.sig]) if out.sig in producer else _id(out.sig)
+        name = str(circuit.constants[out.sig]) if out.sig in circuit.constants else out.sig
+        lines.append(f"    {start} -->{label} {_id('out_' + out.sig)}([\"{name}\"])")
     return "\n".join(lines) + "\n"
 
 
