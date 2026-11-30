@@ -1,0 +1,106 @@
+---
+name: xos-digi-jietou
+description: >
+  把布尔逻辑表达式画成可直接查看的逻辑电路图（SVG / Mermaid / 文本网表 / JSON），
+  在不改变逻辑含义的前提下先化简再映射到门电路。适用于"画逻辑电路图"、"把表达式
+  变成门电路"、"化简布尔表达式并出图"、"用 NAND/NOR 实现这个逻辑"、"数字逻辑作业
+  图"、"full adder 电路图"等请求。支持限定门种类、控制输入反相、选择化简级别、
+  限制门数/层级、变量命名规范化与明暗主题，并对结果做穷举真值表自检。
+---
+
+# xos-digi-jietou — 逻辑表达式 → 简洁电路图
+
+## 这个 Skill 做什么
+
+输入一条布尔表达式，输出一张**语义等价**、**标注完整**（输入、输出、门类型、连线与
+汇合点）的逻辑电路图。整条链路是确定性的本地计算：
+
+```
+表达式文本 → 词法/语法分析 → 合法性校验 → 化简(可选) → 门级映射 → 布局布线 → SVG
+```
+
+关键点：**不会为了好看而改变逻辑**。生成后会把网表在全部输入组合上仿真一遍，与原始
+表达式逐位比对，不一致直接报错而不是交付错图。
+
+## 何时使用
+
+- 用户给出布尔表达式/真值表文字描述，要一张能看的电路图
+- 需要"化简 + 出图"一步完成（卡诺图/QMC 最小化）
+- 指定工艺约束：只用 NAND、只用 NOR、不允许输入反相、门数/层级有上限
+- 教学/作业/文档里需要可嵌入 GitHub 的 Mermaid 或矢量 SVG
+
+## 何时不要用
+
+- 只要求值或写真值表（不需要图）——直接算就行
+- 时序电路、触发器、时钟、状态机（本工具只做组合逻辑）
+- 需要 PCB/网表仿真/时序分析
+- 表达式规模过大（> 16 个输入变量或 > 12 变量做最小化）
+
+## 快速开始
+
+```bash
+python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
+python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR -o sum.svg
+python scripts/generate_circuit.py "a&b|c&d" --gates NAND --simplify minimal -o nand.svg
+python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 stdout
+```
+
+不给 `-o` 时结果打到标准输出，不落盘、不留临时文件。
+
+## 工作流
+
+1. **取表达式**。用户没给就追问一句，不要猜。允许 `& | ^ ~ ! ' + *` 和
+   `AND OR NOT XOR` 关键字，运算符必须显式书写（`a'b` 要写成 `a' & b`）。
+2. **确认三个会改变结果的参数**（其余用默认值即可）：
+   - `--gates`：门集合是否限定？默认全开（AND/OR/NOT/NAND/NOR/XOR/XNOR）
+   - `--no-input-inversion`：是否禁止反相输入（默认允许）
+   - `--simplify`：`none` 照画 / `basic` 代数整理（默认）/ `minimal` 最小两级式
+3. **先校验再出图**。不确定输入是否合法时加 `--check`，拿到 JSON 报告（变量表、
+   门数、深度、告警）再决定怎么画。
+4. **出图并自检**。退出码 0 才代表成功；非 0 时按错误信息调整参数，不要重复同样的调用。
+5. **交付**。SVG 直接给用户看；要贴 GitHub/PR 用 `-f mermaid`；要程序化处理用 `-f json`。
+
+## 参数速查
+
+| 参数 | 取值 | 默认 | 作用 |
+|---|---|---|---|
+| `--gates` | `AND,OR,NOT,NAND,NOR,XOR,XNOR` / `all` | `all` | 可用门类型集合 |
+| `--no-input-inversion` | flag | 关 | 关闭反相引脚，每次取反都要一个门 |
+| `--simplify` | `none` / `basic` / `minimal` | `basic` | 化简级别 |
+| `--form` | `auto` / `sop` / `pos` | `auto` | 两级式的目标形式 |
+| `--max-gates` | 整数 | 不限 | 门数上限，超限报错 |
+| `--max-levels` | 整数 | 不限 | 逻辑级数（深度）上限 |
+| `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量显示大小写规范化 |
+| `--theme` | `light` / `dark` | `light` | SVG 配色 |
+| `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |
+| `-o/--out` | 文件或目录 | stdout | 输出位置 |
+| `--check` | flag | 关 | 只校验，输出 JSON 报告 |
+| `--show-nets` | flag | 关 | 在图上标注内部网络名 |
+
+参数细节和边界条件见 `references/parameters.md`。
+
+## 结果怎么判断对不对
+
+- **退出码**：0 成功；1 约束不可满足（门数/层级/门集合/反相策略冲突）；2 表达式非法；
+  3 读写失败。
+- **自检**：每次生成都会把网表在 `2^n` 种输入组合上仿真，与化简前的函数比对，
+  失配即 `internal error` 并拒绝出图。
+- **看统计**：`gates` / `depth` / `levels` 会打在 stderr 和 SVG 标题区；
+  门数异常膨胀通常说明该用 `--simplify minimal`。
+
+## 资源路由
+
+| 文件 | 什么时候读 |
+|---|---|
+| `references/expression-syntax.md` | 用户表达式报语法错，或用了不支持的写法 |
+| `references/parameters.md` | 需要精确语义、默认值、报错条件、退出码 |
+| `references/output-formats.md` | 要解析 SVG/JSON 输出，或接入自动化流程 |
+| `examples/expressions.txt` | 想找可复制的样例表达式与推荐参数 |
+
+## 硬性边界
+
+- 组合逻辑 only，无反馈环、无时钟。
+- 输入变量 ≤ 16；`minimal` 化简 ≤ 12 变量（2^12 真值表）。
+- 门为 2 输入（NOT 1 输入）；NAND/NOR 两级实现里的合并门按项数取扇入。
+- 变量名：字母或 `_` 开头，仅字母数字下划线，≤ 12 字符，`AND/OR/NOT/XOR` 为保留字。
+- 只写用户要求的那几个文件；不要在工作区留 `.pyc`、`__pycache__`、日志或草稿图。

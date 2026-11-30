@@ -1,0 +1,135 @@
+# xos-digi-jietou
+
+把布尔逻辑表达式画成**可直接查看、语义不变**的逻辑电路图。
+
+输入一行表达式，得到一张标注了输入、输出、门类型与连线的 SVG；支持化简、限定门种类、
+控制是否允许反相输入、限制门数与层级。纯 Python 标准库实现，零依赖，可离线运行。
+
+> Turn a boolean expression into a readable, semantics-preserving logic circuit diagram.
+> Pure standard library, no dependencies. Outputs SVG / Mermaid / text netlist / JSON.
+
+## 为什么不是"画个图"那么简单
+
+- **逻辑不变**：每次出图前，把生成的网表在全部 `2^n` 种输入组合上仿真，与原始表达式
+  逐位比对，不一致直接报错，不会交付错图。
+- **真的化简**：内置 Quine–McCluskey 精确最小覆盖（不是启发式），`--simplify minimal`
+  给出最小两级与或式 / 或与式。
+- **尊重工艺约束**：只用 NAND、只用 NOR、禁止反相引脚、门数/层级上限，都会在合成阶段
+  生效，超限直接失败而不是悄悄违反。
+- **图能看**：分层布局 + 重心排序减少交叉，正交走线，独立的布线通道，扇出汇合点。
+
+## 环境
+
+- Python 3.9+（开发与验证使用 3.13）
+- 无第三方依赖，无网络访问
+
+## 快速开始
+
+```bash
+git clone <repo-url> xos-digi-jietou
+cd xos-digi-jietou
+
+# 1. 基本出图
+python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
+
+# 2. 全加器 Sum，保留异或门
+python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR -o fa-sum.svg
+
+# 3. 全加器 Carry，只用 NAND 做两级实现
+python scripts/generate_circuit.py "a & b | a & cin | b & cin" \
+    --gates NAND --simplify minimal -o fa-carry.svg
+
+# 4. 嵌入 GitHub 的 Mermaid
+python scripts/generate_circuit.py "(a | b) & (c | d)" -f mermaid
+
+# 5. 只校验，不出图
+python scripts/generate_circuit.py "a & ~a | b" --check
+```
+
+不传 `-o` 时结果直接写到标准输出，不落盘。
+
+## 表达式写法
+
+```
+运算符  ~ ! '   (NOT)      & *   (AND)      | +   (OR)      ^   (XOR)
+关键字  AND  OR  NOT  XOR（大小写均可）
+优先级  NOT > AND > XOR > OR，可用括号改变
+```
+
+运算符必须显式：`a'b` 要写成 `a' & b`，`ab` 要写成 `a & b`。
+变量名以字母或 `_` 开头，仅含字母数字下划线，长度 ≤ 12，最多 16 个变量。
+细节见 [`references/expression-syntax.md`](references/expression-syntax.md)。
+
+## 参数
+
+| 参数 | 取值 | 默认 | 作用 |
+|---|---|---|---|
+| `--gates` | `AND,OR,NOT,NAND,NOR,XOR,XNOR` / `all` | `all` | 可用门类型 |
+| `--no-input-inversion` | flag | 关 | 禁止反相引脚，每次取反都要一个门 |
+| `--simplify` | `none` / `basic` / `minimal` | `basic` | 化简级别 |
+| `--form` | `auto` / `sop` / `pos` | `auto` | 两级式目标形式 |
+| `--max-gates` | 整数 | 不限 | 门数上限 |
+| `--max-levels` | 整数 | 不限 | 逻辑深度上限 |
+| `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量名大小写规范化 |
+| `--theme` | `light` / `dark` | `light` | SVG 配色 |
+| `-f/--format` | `svg,text,mermaid,json` | `svg` | 输出格式，可逗号组合 |
+| `-o/--out` | 路径 | stdout | 输出文件或目录 |
+| `--check` | flag | 关 | 只校验，打印 JSON 报告 |
+| `--show-nets` | flag | 关 | 在图上标注内部网络名 |
+
+完整语义、报错条件与退出码见 [`references/parameters.md`](references/parameters.md)。
+
+## 输出
+
+| 格式 | 用途 |
+|---|---|
+| `svg` | 默认，自包含矢量图，浏览器直接打开 |
+| `text` | 稳定行序的网表，适合 code review / diff |
+| `mermaid` | GitHub、GitLab、Notion 原生渲染 |
+| `json` | 程序消费，含完整约束配置与每条连线 |
+
+字段说明见 [`references/output-formats.md`](references/output-formats.md)。
+
+## 目录结构
+
+```
+xos-digi-jietou/
+├── SKILL.md                     # Agent Skill 说明（能力、工作流、边界）
+├── README.md
+├── LICENSE
+├── agents/openai.yaml           # Skill 的 UI 元数据
+├── scripts/
+│   ├── generate_circuit.py      # 命令行入口（参数解析、编排、退出码）
+│   ├── logic_core.py            # 解析 / 校验 / 化简 / 门级映射 / 网表仿真
+│   ├── svg_render.py            # 分层布局、正交走线、门符号、主题
+│   └── text_render.py           # 文本网表 / Mermaid / JSON
+├── references/
+│   ├── expression-syntax.md
+│   ├── parameters.md
+│   └── output-formats.md
+├── examples/expressions.txt
+├── tests/test_logic_core.py     # python -m unittest discover -s tests
+└── evals/evals.json             # 触发与边界用例
+```
+
+## 设计与实现要点
+
+1. **词法 → 语法**：手写递归下降，逐字符带位置报错（`position 7: ...`）。
+2. **校验**：括号平衡、保留字、变量命名与数量、表达式长度，全部在解析期拒绝。
+3. **化简**：`basic` 走恒等式重写；`minimal` 走真值表 + Quine–McCluskey，
+   用精确最小覆盖（先取本质质蕴涵，再分支定界），不是贪心近似。
+4. **门级映射**：按可用门集合选合成策略（与或 / NAND-NAND / NOR-NOR / De Morgan 兜底），
+   相同子表达式自动共享（hash-consing）。
+5. **布局**：最长路径分层 → 重心法排序 → 逐列堆叠并保留顺序 → 每个网络分配独立布线通道。
+6. **自检**：网表在 `2^n` 输入上仿真，与化简前函数比对。
+
+## 限制
+
+- 仅组合逻辑：不支持触发器、时钟、反馈环。
+- 输入 ≤ 16 个变量；`minimal` 化简 ≤ 12 变量。
+- 门按 2 输入绘制（NOT 为 1 输入）；NAND/NOR 两级实现的合并门按项数取扇入。
+- 不输出网表级时序/扇出分析。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。

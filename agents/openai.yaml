@@ -1,0 +1,7 @@
+interface:
+  display_name: "Logic Circuit Diagram"
+  short_description: "Draw a readable logic circuit from a boolean expression"
+  default_prompt: "Use $xos-digi-jietou to draw a logic circuit for \"a & b | c & d\" with NAND gates only."
+
+policy:
+  allow_implicit_invocation: true

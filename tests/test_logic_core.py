@@ -1,0 +1,152 @@
+"""Stdlib-only test suite: run with `python -m unittest discover -s tests`."""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import logic_core as core  # noqa: E402
+import svg_render  # noqa: E402
+import text_render  # noqa: E402
+
+EXPRESSIONS = [
+    "a",
+    "~a",
+    "a & b",
+    "a & b | c",
+    "~(a & b) & (c | d)",
+    "a ^ b ^ cin",
+    "a & b | a & cin | b & cin",
+    "(a | b) & (~a | c)",
+    "a & 1 | b & 0",
+    "~(~a & ~b) & c",
+    # absorption across a negated literal: a | (~a & b & c) must stay a | (b & c)
+    "a | (~a & b & c)",
+    "(a & b & c) | (a & ~b & ~c)",
+]
+
+
+class ParsingTests(unittest.TestCase):
+    def test_priority(self):
+        node = core.parse("a & b | c ^ d")
+        self.assertEqual(node.op, "OR")
+        self.assertEqual(core.node_to_text(node), "a & b | c ^ d")
+
+    def test_postfix_and_prefix_not(self):
+        self.assertEqual(core.parse("a' & b").op, "AND")
+        self.assertEqual(core.parse("~~a"), core.var("a"))
+
+    def test_variables_in_order(self):
+        self.assertEqual(core.variables_of(core.parse("c | a & b")), ["c", "a", "b"])
+
+    def test_errors(self):
+        for bad in ["", "a &", "(a|b", "a b", "2 & a", "a $ b", "a NAND b", "a)"]:
+            with self.assertRaises(core.LogicError, msg=bad):
+                core.parse(bad)
+
+    def test_precedence_is_semantic(self):
+        node = core.parse("a | b & c")
+        self.assertEqual(core.evaluate(node, {"a": 1, "b": 0, "c": 0}), 1)
+        node = core.parse("(a | b) & c")
+        self.assertEqual(core.evaluate(node, {"a": 1, "b": 0, "c": 0}), 0)
+
+
+class SimplificationTests(unittest.TestCase):
+    def test_levels_preserve_function(self):
+        for text in EXPRESSIONS:
+            original = core.parse(text)
+            variables = core.variables_of(original)
+            rows = core.truth_table(original, variables)
+            for level in core.SIMPLIFY_LEVELS:
+                for form in ("auto", "sop", "pos"):
+                    if level == "none" and form != "auto":
+                        continue
+                    simplified = core.simplify(original, level, form)
+                    self.assertEqual(
+                        core.truth_table(simplified, variables),
+                        rows,
+                        f"{text!r} changed meaning at {level}/{form}",
+                    )
+
+    def test_minimal_shrinks(self):
+        node = core.parse("a & b | a & b & c | a & b & ~c")
+        self.assertEqual(core.node_to_text(core.simplify(node, "minimal")), "a & b")
+
+    def test_constant_folding(self):
+        self.assertEqual(core.simplify(core.parse("a & 1 | b & 0"), "basic"), core.var("a"))
+
+
+class NetlistTests(unittest.TestCase):
+    GATE_SETS = [
+        ["AND", "OR", "NOT"],
+        ["NAND"],
+        ["NOR"],
+        ["AND", "NOT"],
+        ["OR", "NOT"],
+        ["XOR", "AND", "OR"],
+        list(core.GATE_TYPES),
+    ]
+
+    def test_netlist_matches_expression(self):
+        for text in EXPRESSIONS:
+            original = core.parse(text)
+            for gates in self.GATE_SETS:
+                form = "pos" if gates == ["NOR"] else "auto"
+                level = "minimal" if ("XOR" in text and "XOR" not in gates) else "basic"
+                tree = core.simplify(original, level, form)
+                if core.has_xor(tree) and "XOR" not in gates:
+                    tree = core.simplify_basic(core.expand_xor(tree))
+                try:
+                    circuit = core.build_circuit(
+                        tree, expression=text, gates_allowed=gates, form=form
+                    )
+                except core.ConstraintError:
+                    self.assertIn(gates, (["AND", "NOT"], ["OR", "NOT"]),
+                                  f"unexpected failure for {text!r} with {gates}")
+                    continue
+                ok, detail = core.verify_circuit(circuit, original)
+                self.assertTrue(ok, f"{text!r} / {gates}: {detail}")
+
+    def test_budgets(self):
+        tree = core.simplify(core.parse("a & b | c & d"), "minimal")
+        with self.assertRaises(core.ConstraintError):
+            core.build_circuit(tree, expression="x", gates_allowed=["AND", "OR"], max_gates=2)
+        with self.assertRaises(core.ConstraintError):
+            core.build_circuit(tree, expression="x", gates_allowed=["AND", "OR"], max_levels=1)
+
+    def test_no_input_inversion_costs_gates(self):
+        tree = core.simplify(core.parse("~a & b"), "basic")
+        free = core.build_circuit(tree, expression="x", gates_allowed=["AND", "OR", "NOT"])
+        paid = core.build_circuit(
+            tree, expression="x", gates_allowed=["AND", "OR", "NOT"],
+            allow_input_inversion=False,
+        )
+        self.assertEqual(free.gate_count + 1, paid.gate_count)
+
+
+class RenderTests(unittest.TestCase):
+    def test_svg_is_wellformed_ish(self):
+        tree = core.simplify(core.parse("(a | b) & (~a | c)"), "minimal")
+        circuit = core.build_circuit(tree, expression="x", gates_allowed=list(core.GATE_TYPES))
+        svg = svg_render.render_svg(circuit, theme="dark")
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertTrue(svg.rstrip().endswith("</svg>"))
+        self.assertIn('height="', svg)
+        self.assertGreaterEqual(svg.count("<path"), circuit.gate_count)
+        for gate in circuit.gates:
+            self.assertIn(gate.type, svg)
+
+    def test_text_and_mermaid(self):
+        circuit = core.build_circuit(
+            core.parse("a & b | c"), expression="a&b|c", gates_allowed=["AND", "OR"]
+        )
+        self.assertIn("G1", text_render.render_text(circuit))
+        self.assertTrue(text_render.render_mermaid(circuit).startswith("flowchart LR"))
+        self.assertIn('"gates"', text_render.render_json(circuit))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,122 @@
+# 参数参考
+
+所有参数都可以组合使用。命令行入口：
+
+```bash
+python scripts/generate_circuit.py "<expression>" [options]
+```
+
+## 1. 表达式输入
+
+| 参数 | 说明 |
+|---|---|
+| `expression`（位置参数） | 直接给出表达式字符串 |
+| `--expr-file PATH` | 从 UTF-8 文本文件读取（首尾空白会被去除，空文件报错） |
+
+二者互斥；都不给时报 "no expression given"。
+
+## 2. 门类型集合 `--gates`
+
+```
+--gates all                      # 默认：NOT,AND,OR,NAND,NOR,XOR,XNOR 全开
+--gates AND,OR,NOT               # 经典与或式
+--gates NAND                     # 只用 NAND（两级 NAND-NAND）
+--gates NOR --form pos           # 只用 NOR（两级 NOR-NOR，自动转 POS）
+--gates XOR,AND,OR               # 保留异或门
+```
+
+大小写不敏感；`&`、`|`、`^`、`!`、`AND2` 等别名也接受。未知门名报错并列出合法集合。
+
+### 各集合的合成策略
+
+| 可用门 | 合成方式 | 说明 |
+|---|---|---|
+| 含 AND 与 OR | 与或式：每个乘积项一棵 AND 树，再用 OR 汇总 | 最直观，默认 |
+| 仅 NAND | 两级 NAND-NAND：每项先 NAND 得到 `~乘积`，末端 NAND 汇总 | 合并门扇入 = 项数 |
+| 仅 NOR | 两级 NOR-NOR，需要 POS 形式，`--form auto` 会自动切成 `pos` | 合并门扇入 = 和项数 |
+| AND + NOT（无 OR） | 用 De Morgan：`a|b = ~(~a & ~b)` | 门数增加 |
+| OR + NOT（无 AND） | 用 De Morgan：`a&b = ~(~a | ~b)` | 门数增加 |
+| 仅 XOR/NOT | 无法合成与/或 | 报 constraint error |
+
+`XNOR` 只在门集合里出现，语法中没有 XNOR 运算符；需要同或时写 `~(a ^ b)`。
+
+## 3. 输入反相 `--no-input-inversion`
+
+控制**反相引脚（bubble）**是否允许：
+
+| 模式 | 行为 | 门数影响 |
+|---|---|---|
+| 默认（允许） | 任何需要取反的信号可以直接在消费端画成反相引脚，不消耗门 | 最省门 |
+| `--no-input-inversion` | 每次取反都必须实例化一个门：优先 NOT，否则 `NAND(x,x)` / `NOR(x,x)` | 门数增加，图更长 |
+
+关闭后如果门集合里既没有 NOT 也没有 NAND/NOR，取反无法实现，报约束错误：
+
+```
+constraint error: need an inversion for literal ~a, but the gate set {AND} has no NOT/NAND/NOR
+```
+
+## 4. 化简 `--simplify`
+
+| 值 | 行为 |
+|---|---|
+| `none` | 不重写结构，按书写层次出图（`--form` 被忽略） |
+| `basic` | 常量折叠 / 双重否定 / 幂等 / 互补 / 吸收律，保留 XOR |
+| `minimal` | 真值表 + Quine-McCluskey 精确最小覆盖，输出两级式（XOR 会被展开） |
+
+`minimal` 上限 12 变量（2^12 行真值表）。超过时报：
+
+```
+constraint error: two-level minimisation supports at most 12 variables, got 13
+```
+
+## 5. 目标形式 `--form`
+
+| 值 | 结果 |
+|---|---|
+| `auto` | `minimal` 出 SOP；门集合只有 NOR 时自动切 `pos` |
+| `sop` | 最小与或式（乘积项之和） |
+| `pos` | 最小或与式（和项之积），用 `negate_nnf` 从补函数推出 |
+
+显式指定 `sop`/`pos` 意味着做最小两级化，`--simplify basic` 也会被提升为
+最小化（因为任意多级树无法在不重构的情况下变成 POS）。`--simplify none` 时
+该参数被忽略。
+
+## 6. 规模约束
+
+| 参数 | 语义 | 超限表现 |
+|---|---|---|
+| `--max-gates N` | 门数上限（不含输入/输出/常量） | `gate budget exceeded: 7 gates > --max-gates 5` 退出码 1 |
+| `--max-levels N` | 逻辑深度上限（输入到输出经过的门数） | `level budget exceeded: depth 3 > --max-levels 2` 退出码 1 |
+
+深度定义：直接连到输入的信号深度为 0，每个门在其最晚输入的基础上 +1。
+
+## 7. 命名与外观
+
+| 参数 | 说明 |
+|---|---|
+| `--var-case keep\|upper\|lower` | 输出前统一变量名大小写，`keep` 保持原样 |
+| `--theme light\|dark` | SVG 配色，默认 light |
+| `--title TEXT` | 覆盖图标题（默认 `Logic circuit: <表达式>`） |
+| `--show-nets` | 在门输出旁标注内部网络名（`n1`、`n2`…） |
+
+## 8. 输出控制
+
+| 参数 | 说明 |
+|---|---|
+| `-f/--format` | `svg`、`text`、`mermaid`、`json`，可逗号组合；默认 `svg` |
+| `-o/--out` | 单个文件，或目录（多格式 / 无扩展名时按目录处理） |
+| `--check` | 只校验并打印 JSON 报告，不写图 |
+| `-q/--quiet` | 不打印 stderr 摘要 |
+
+不传 `-o` 时结果写到 stdout；多格式必须配 `-o DIR`，否则报错。
+
+## 9. 退出码
+
+| 码 | 含义 | 典型原因 |
+|---|---|---|
+| 0 | 成功 | — |
+| 1 | 约束不可满足 | 门数/层级超限、门集合无法合成、反相策略冲突 |
+| 2 | 表达式或参数非法 | 语法错误、变量名过长、未知门名、未知格式 |
+| 3 | 内部自检/IO 失败 | 网表与表达式不等价、文件读不出/写不进 |
+
+`--check` 成功时同样返回 0，失败返回 1 或 2，适合放进 CI。
