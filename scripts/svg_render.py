@@ -330,7 +330,7 @@ class Router:
     def __init__(self, lay: Layout) -> None:
         self.lay = lay
         self.segs: list[Seg] = []
-        self.hops: list[tuple[float, float]] = []
+        self.hops: dict[int, list[float]] = {}
         self.dots: list[tuple[float, float]] = []
         self._lane_of: dict[tuple[int, str], float] = {}
         self._lane_idx: dict[int, int] = {}
@@ -537,14 +537,14 @@ class Router:
         self.segs = unique
 
     def _find_hops(self) -> None:
-        verticals = [s for s in self.segs if s.kind == "v"]
-        self.hops = []
+        verticals = [(i, s) for i, s in enumerate(self.segs) if s.kind == "v"]
+        self.hops = {}
         gap = HOP_R + 12  # never hop right next to a corner or a pin
-        for s in self.segs:
+        for idx, s in enumerate(self.segs):
             if s.kind != "h":
                 continue
             xs = []
-            for v in verticals:
+            for _, v in verticals:
                 if v.net == s.net:
                     continue
                 if s.a + gap < v.c < s.b - gap and v.a + 5 < s.c < v.b - 5:
@@ -554,7 +554,8 @@ class Router:
             for x in xs:
                 if not keep or x - keep[-1] > 2 * HOP_R + 6:
                     keep.append(x)
-            self.hops.extend((x, s.c) for x in keep)
+            if keep:
+                self.hops[idx] = keep
 
     def _find_dots(self) -> None:
         deg: Counter = Counter()
@@ -569,25 +570,21 @@ class Router:
 
     # -- svg ----------------------------------------------------------------
     def wire_svg(self, pal: dict) -> list[str]:
-        hop_by_y: dict[float, list[float]] = {}
-        for x, y in self.hops:
-            hop_by_y.setdefault(round(y, 2), []).append(x)
         els: list[str] = []
-        for s in self.segs:
-            if s.kind == "h":
-                xs = sorted(hop_by_y.get(round(s.c, 2), []))
-                xs = [x for x in xs if s.a + HOP_R < x < s.b - HOP_R]
-                if not xs:
-                    els.append(self._line(s.a, s.c, s.b, s.c))
-                    continue
-                d = [f"M{s.a:.1f},{s.c:.1f}"]
-                for x in xs:
-                    d.append(f"H{x - HOP_R:.1f}")
-                    d.append(f"A{HOP_R},{HOP_R} 0 0 1 {x + HOP_R:.1f},{s.c:.1f}")
-                d.append(f"H{s.b:.1f}")
-                els.append(f'<path d="{" ".join(d)}"/>')
-            else:
+        for idx, s in enumerate(self.segs):
+            if s.kind != "h":
                 els.append(self._line(s.c, s.a, s.c, s.b))
+                continue
+            xs = [x for x in self.hops.get(idx, []) if s.a + HOP_R < x < s.b - HOP_R]
+            if not xs:
+                els.append(self._line(s.a, s.c, s.b, s.c))
+                continue
+            d = [f"M{s.a:.1f},{s.c:.1f}"]
+            for x in xs:
+                d.append(f"H{x - HOP_R:.1f}")
+                d.append(f"A{HOP_R},{HOP_R} 0 0 1 {x + HOP_R:.1f},{s.c:.1f}")
+            d.append(f"H{s.b:.1f}")
+            els.append(f'<path d="{" ".join(d)}"/>')
         head = (
             f'<g fill="none" stroke="{pal["wire"]}" stroke-width="{WIRE_W}" '
             f'stroke-linecap="square" stroke-linejoin="miter">'

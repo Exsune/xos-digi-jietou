@@ -165,6 +165,48 @@ class RenderTests(unittest.TestCase):
             self.assertIn((round(sx, 1), round(sy, 1)), ends, f"source of {e.src}")
             self.assertIn((round(dx, 1), round(dy, 1)), ends, f"pin {e.index} of {e.dst}")
 
+    def test_no_dangling_wire(self):
+        """Every segment end must land on a port or on another segment."""
+        cases = [
+            ("a&b|c&d", ["NOR"]),
+            ("a & b | a & ~b & cin", None),
+            ("(a|b) & (c|d) | (a & ~c)", None),
+        ]
+        for text, gates in cases:
+            tree = core.simplify(core.parse(text), "basic", "pos" if gates == ["NOR"] else "auto")
+            circuit = core.build_circuit(
+                tree, expression=text, gates_allowed=gates or list(core.GATE_TYPES)
+            )
+            lay = svg_render.Layout(circuit)
+            lay.build()
+            lay.order()
+            lay.place()
+            router = svg_render.Router(lay)
+            router.route()
+
+            ports = set()
+            for node in lay.nodes.values():
+                if node.kind == "output":
+                    ports.add(tuple(round(v, 1) for v in node.in_port(0)))
+                    continue
+                for i in range(len(node.gate.inputs) if node.gate else 0):
+                    px, py = node.in_port(i)
+                    ports.add((round(px, 1), round(py, 1)))
+                    ports.add((round(px - 2 * svg_render.BUBBLE, 1), round(py, 1)))
+                ports.add(tuple(round(v, 1) for v in node.out_port()))
+
+            seen: dict[tuple, int] = {}
+            for s in router.segs:
+                pts = (
+                    [(round(s.a, 1), round(s.c, 1)), (round(s.b, 1), round(s.c, 1))]
+                    if s.kind == "h"
+                    else [(round(s.c, 1), round(s.a, 1)), (round(s.c, 1), round(s.b, 1))]
+                )
+                for p in pts:
+                    seen[p] = seen.get(p, 0) + 1
+            loose = [p for p, n in seen.items() if n == 1 and p not in ports]
+            self.assertEqual(loose, [], f"{text!r} / {gates}: dangling {loose}")
+
     def test_text_and_mermaid(self):
         circuit = core.build_circuit(
             core.parse("a & b | c"), expression="a&b|c", gates_allowed=["AND", "OR"]
