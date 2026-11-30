@@ -1,55 +1,78 @@
 """Layered SVG renderer for gate netlists.
 
-Layout: inputs on the left, one column per gate level, output label on the
-right. Column order uses barycentre sweeps to reduce crossings; vertical
-positions are relaxed towards the average of the connected nodes.
+Layout: inputs on the left, one column per gate level, output on the right.
+Column order uses barycentre sweeps to reduce crossings; vertical positions are
+stacked around the average of the connected nodes.
+
+Routing: orthogonal wires in dedicated channels, a semicircular hop wherever a
+horizontal wire crosses another net, dots only at real T-junctions, and a
+perimeter corridor for nets that have to skip a column, so a wire is never
+hidden behind a gate body.
+
+Symbols: ``gb`` draws GB/T 4728 (IEC) rectangular gates with the standard
+qualifiers (&, >=1, =1, 1); ``ansi`` draws the distinctive shapes.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass
 
-from logic_core import GATE_TYPES, Circuit, Gate
+from logic_core import Circuit, Gate
 
-BODY_W = 62.0
-BODY_H = 44.0
-NOT_W = 36.0
-BUBBLE = 5.0
-V_SPACING = 74.0
-H_GAP = 96.0
-MARGIN = 32.0
-HEADER_H = 78.0
-FOOTER_H = 34.0
+# ---- geometry -------------------------------------------------------------
+GATE_W = 82.0
+GATE_H = 62.0
+NOT_W = 46.0
+BUBBLE = 6.0
+V_SPACING = 108.0
+H_GAP = 150.0
+MARGIN = 46.0
+HEADER_H = 96.0
+WIRE_W = 2.0
+OUTLINE_W = 2.2
+HOP_R = 9.0
+LANE_STEP = 12.0
 
-FONT = "ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
-MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"
+FONT = "'Times New Roman', 'Nimbus Roman', 'Songti SC', SimSun, serif"
+MONO = "ui-monospace, 'SFMono-Regular', Consolas, 'Courier New', monospace"
 
 THEMES = {
     "light": {
         "bg": "#ffffff",
-        "ink": "#111827",
-        "muted": "#6b7280",
-        "wire": "#475569",
-        "gate_fill": "#f8fafc",
-        "gate_stroke": "#1f2937",
-        "accent": "#1d4ed8",
-        "accent_soft": "#eef2ff",
-        "dot": "#475569",
-        "frame": "#e5e7eb",
+        "ink": "#111111",
+        "muted": "#6b6b6b",
+        "wire": "#111111",
+        "gate_fill": "#ffffff",
+        "gate_stroke": "#111111",
+        "accent": "#111111",
+        "frame": "#dcdcdc",
+        "term": "#111111",
     },
     "dark": {
         "bg": "#0d1117",
         "ink": "#e6edf3",
         "muted": "#8b949e",
-        "wire": "#8b949e",
-        "gate_fill": "#161b22",
-        "gate_stroke": "#c9d1d9",
+        "wire": "#c9d1d9",
+        "gate_fill": "#0d1117",
+        "gate_stroke": "#e6edf3",
         "accent": "#79c0ff",
-        "accent_soft": "#161b22",
-        "dot": "#8b949e",
         "frame": "#21262d",
+        "term": "#c9d1d9",
     },
 }
+
+QUALIFIER = {
+    "AND": "&",
+    "NAND": "&",
+    "OR": "\u22651",
+    "NOR": "\u22651",
+    "XOR": "=1",
+    "XNOR": "=1",
+    "NOT": "1",
+}
+
+BUBBLED = ("NAND", "NOR", "XNOR", "NOT")
 
 
 @dataclass
@@ -67,9 +90,11 @@ class LNode:
 
     @property
     def bubbled(self) -> bool:
-        return self.kind == "gate" and self.gate is not None and self.gate.type in (
-            "NAND", "NOR", "XNOR", "NOT",
-        )
+        return self.kind == "gate" and self.gate is not None and self.gate.type in BUBBLED
+
+    @property
+    def body_w(self) -> float:
+        return self.w - 2 * BUBBLE if self.bubbled else self.w
 
     @property
     def right(self) -> float:
@@ -80,13 +105,11 @@ class LNode:
         return self.y + self.h / 2.0
 
     def in_port(self, index: int) -> tuple[float, float]:
-        if self.kind == "output":
-            return (self.x, self.cy)
         if self.gate is None:
             return (self.x, self.cy)
         n = len(self.gate.inputs)
         y = self.y + self.h * (index + 1) / (n + 1)
-        x = self.x + (4.0 if self.gate.type in ("XOR", "XNOR") else 0.0)
+        x = self.x - 10.0 if self.gate.type in ("XOR", "XNOR") else self.x
         return (x, y)
 
     def out_port(self) -> tuple[float, float]:
@@ -101,33 +124,34 @@ class Edge:
     inv: bool
 
 
-def _text_w(text: str, size: float, mono: bool = False) -> float:
-    factor = 0.60 if mono else 0.56
-    wide = sum(1 for ch in text if ch in "MWQmw@")
-    return (len(text) + wide * 0.25) * size * factor
+def _text_w(text: str, size: float) -> float:
+    wide = sum(1 for ch in text if ch in "MWQmw@\u2265")
+    return (len(text) + wide * 0.28) * size * 0.54
 
 
 def _esc(text: str) -> str:
-    return (
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    )
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _fit(text: str, size: float, max_w: float, mono: bool = True) -> str:
-    """Truncate *text* with an ellipsis so it fits *max_w* pixels."""
-    if _text_w(text, size, mono) <= max_w:
+def _fit(text: str, size: float, max_w: float) -> str:
+    if _text_w(text, size) <= max_w:
         return text
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _text_w(text[:mid] + "\u2026", size, mono) <= max_w:
+        if _text_w(text[:mid] + "\u2026", size) <= max_w:
             lo = mid
         else:
             hi = mid - 1
     return text[:lo] + "\u2026"
 
 
-class _Layout:
+# ---------------------------------------------------------------------------
+# layout
+# ---------------------------------------------------------------------------
+
+
+class Layout:
     def __init__(self, circuit: Circuit) -> None:
         self.c = circuit
         self.nodes: dict[str, LNode] = {}
@@ -137,48 +161,44 @@ class _Layout:
         self.signal_node: dict[str, str] = {}
         self.x_of_level: dict[int, float] = {}
         self.col_right: dict[int, float] = {}
-        self.height = 0.0
+        self.top = 0.0
+        self.bottom = 0.0
 
-    # -- construction -------------------------------------------------------
+    # -- nodes / edges ------------------------------------------------------
     def build(self) -> None:
         c = self.c
-        in_w = max(
-            [24.0] + [_text_w(name, 13, mono=True) + 16 for name in c.inputs]
-        )
+        in_w = max([30.0] + [_text_w(n, 17) + 26 for n in c.inputs])
         for name in c.inputs:
             nid = f"in:{name}"
-            self.nodes[nid] = LNode(nid, "input", 0, in_w, 20.0, label=name)
+            self.nodes[nid] = LNode(nid, "input", 0, in_w, 24.0, label=name)
             self.signal_node[name] = nid
         for net, value in c.constants.items():
             nid = f"const:{net}"
-            self.nodes[nid] = LNode(nid, "const", 0, 26.0, 26.0, label=str(value), value=value)
+            self.nodes[nid] = LNode(nid, "const", 0, 34.0, 34.0, label=str(value), value=value)
             self.signal_node[net] = nid
 
         depth: dict[str, int] = {name: 0 for name in c.inputs}
         for net in c.constants:
             depth[net] = 0
-        gate_level: dict[str, int] = {}
+        max_level = 0
         for g in c.gates:
             lvl = 1 + max((depth.get(p.sig, 0) for p in g.inputs), default=0)
             depth[g.output] = lvl
-            gate_level[g.gid] = lvl
+            max_level = max(max_level, lvl)
             fanin = len(g.inputs)
-            height = max(BODY_H, 26.0 + (fanin - 1) * 13.0) if fanin > 2 else BODY_H
-            width = NOT_W if g.type == "NOT" else BODY_W + max(0, (fanin - 3)) * 9.0
-            self.nodes[f"gate:{g.gid}"] = LNode(
-                f"gate:{g.gid}", "gate", lvl, width, height, gate=g
-            )
+            h = GATE_H if fanin <= 3 else GATE_H + 16.0 * (fanin - 3)
+            w = NOT_W if g.type == "NOT" else GATE_W + max(0, fanin - 4) * 14.0
+            self.nodes[f"gate:{g.gid}"] = LNode(f"gate:{g.gid}", "gate", lvl, w, h, gate=g)
             self.signal_node[g.output] = f"gate:{g.gid}"
 
-        max_level = max(gate_level.values(), default=0)
         for out in c.outputs:
             if out.sig in c.constants:
                 label = f"F = {c.constants[out.sig]}"
             else:
                 label = f"F = {'~' if out.inv else ''}{out.sig}"
             nid = f"out:{out.sig}"
-            w = _text_w(label, 13, mono=True) + 18
-            self.nodes[nid] = LNode(nid, "output", max_level + 1, w, 22.0, label=label)
+            self.nodes[nid] = LNode(nid, "output", max_level + 1, _text_w(label, 17) + 26, 26.0,
+                                    label=label)
 
         out_ids = [f"out:{o.sig}" for o in c.outputs]
         n_levels = max_level + 2
@@ -191,25 +211,20 @@ class _Layout:
             dst = f"gate:{g.gid}"
             for i, pin in enumerate(g.inputs):
                 src = self.signal_node.get(pin.sig)
-                if src is None:
-                    continue
-                self.edges.append(Edge(src, dst, i, pin.inv))
+                if src is not None:
+                    self.edges.append(Edge(src, dst, i, pin.inv))
         for i, out in enumerate(c.outputs):
             src = self.signal_node.get(out.sig)
-            if src is None:
-                continue
-            self.edges.append(Edge(src, out_ids[i], 0, out.inv))
+            if src is not None:
+                self.edges.append(Edge(src, out_ids[i], 0, out.inv))
 
         for e in self.edges:
             self.neighbours.setdefault(e.src, []).append(e.dst)
             self.neighbours.setdefault(e.dst, []).append(e.src)
-        self.out_ids = out_ids
 
     # -- ordering -----------------------------------------------------------
     def order(self) -> None:
         for _ in range(6):
-            # primary inputs keep their declaration order: they are the reading
-            # anchor of the diagram, so only gate columns are reordered
             for lvl in range(1, len(self.levels)):
                 self._sweep(lvl, lvl - 1)
             for lvl in range(len(self.levels) - 2, 0, -1):
@@ -222,50 +237,38 @@ class _Layout:
 
         def key(nid: str) -> float:
             vals = [pos[n] for n in self.neighbours.get(nid, []) if n in pos]
-            if not vals:
-                return float(current.index(nid))
-            return sum(vals) / len(vals)
+            return sum(vals) / len(vals) if vals else float(current.index(nid))
 
-        ranked = sorted(current, key=lambda n: (key(n), current.index(n)))
-        self.levels[lvl] = ranked
+        self.levels[lvl] = sorted(current, key=lambda n: (key(n), current.index(n)))
 
     # -- coordinates --------------------------------------------------------
     def place(self) -> None:
-        in_col = self.levels[0]
-        in_w = max((self.nodes[n].w for n in in_col), default=0.0)
-        x_of_level = {0: MARGIN}
+        in_w = max((self.nodes[n].w for n in self.levels[0]), default=0.0)
+        self.x_of_level = {0: MARGIN}
         x = MARGIN + in_w + H_GAP
         for lvl in range(1, len(self.levels)):
-            x_of_level[lvl] = x
-            x += BODY_W + 2 * BUBBLE + H_GAP
-        self.x_of_level = x_of_level
+            self.x_of_level[lvl] = x
+            x += GATE_W + 2 * BUBBLE + H_GAP
+        self.x_of_level[len(self.levels)] = x
 
-        spacing = V_SPACING
         pos: dict[str, float] = {}
         slot: dict[str, float] = {}
         for i, nid in enumerate(self.levels[0]):
-            pos[nid] = slot[nid] = i * spacing
+            pos[nid] = slot[nid] = i * V_SPACING
 
-        # Inputs keep their declaration order and are only nudged towards the
-        # gates they feed; gate columns are re-stacked around the average
-        # position of their neighbours.
         for _ in range(8):
-            for lvl in range(0, len(self.levels)):
+            for lvl in range(len(self.levels)):
                 col = self.levels[lvl]
                 desired = {}
                 for nid in col:
                     nb = [pos[n] for n in self.neighbours.get(nid, []) if n in pos]
                     mean_nb = sum(nb) / len(nb) if nb else pos[nid]
-                    if lvl == 0:
-                        desired[nid] = slot[nid] * 0.55 + mean_nb * 0.45
-                    else:
-                        desired[nid] = mean_nb
-                if lvl == 0:
-                    ranked = list(col)
-                else:
-                    ranked = sorted(col, key=lambda n: (desired[n], col.index(n)))
+                    desired[nid] = slot[nid] * 0.55 + mean_nb * 0.45 if lvl == 0 else mean_nb
+                ranked = list(col) if lvl == 0 else sorted(
+                    col, key=lambda n: (desired[n], col.index(n))
+                )
                 self.levels[lvl] = ranked
-                gap = 52.0 if lvl == 0 else 26.0
+                gap = 78.0 if lvl == 0 else 54.0
                 y = None
                 prev_h = 0.0
                 for nid in ranked:
@@ -282,80 +285,444 @@ class _Layout:
                     pos[n] += target - current
 
         low = min(pos.values())
-        for nid in pos:
-            pos[nid] -= low
-
-        top = HEADER_H + 18.0
+        top = HEADER_H + 104.0
         lowest = top
         for lvl, col in enumerate(self.levels):
             for nid in col:
                 node = self.nodes[nid]
-                node.x = x_of_level[lvl]
-                node.y = top + pos[nid]
+                node.x = self.x_of_level[lvl]
+                node.y = top + pos[nid] - low
                 lowest = max(lowest, node.y + node.h)
+
+        # outputs sit at the exact height of the net that drives them
+        for e in self.edges:
+            dst = self.nodes[e.dst]
+            if dst.kind != "output":
+                continue
+            src = self.nodes[e.src]
+            dst.y = src.out_port()[1] - dst.h / 2.0
+
         self.col_right = {
-            lvl: max((self.nodes[n].right for n in col), default=x_of_level[lvl])
+            lvl: max((self.nodes[n].right for n in col), default=self.x_of_level[lvl])
             for lvl, col in enumerate(self.levels)
         }
         self.top = min((n.y for n in self.nodes.values()), default=top)
-        self.bottom = lowest
-        self.height = lowest + FOOTER_H + 12.0
-
-    # -- metrics ------------------------------------------------------------
-    def bounds(self) -> tuple[float, float]:
-        width = 0.0
-        for node in self.nodes.values():
-            width = max(width, node.right)
-        return width, self.height
+        self.bottom = max((n.y + n.h for n in self.nodes.values()), default=lowest)
 
 
-def _gate_path(node: LNode) -> tuple[str, list[tuple[float, float, float]]]:
-    """Return (path d, output bubbles) for a gate body."""
-    x, y, w, h = node.x, node.y, node.w, node.h
-    gtype = node.gate.type if node.gate else "AND"
-    bubbles: list[tuple[float, float, float]] = []
+# ---------------------------------------------------------------------------
+# routing
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Seg:
+    net: str
+    kind: str  # "h" | "v"
+    a: float  # start coordinate along the axis
+    b: float  # end coordinate along the axis
+    c: float  # fixed coordinate (y for horizontal, x for vertical)
+
+
+class Router:
+    """Orthogonal router: channels, perimeter corridors, hops and junctions."""
+
+    def __init__(self, lay: Layout) -> None:
+        self.lay = lay
+        self.segs: list[Seg] = []
+        self.hops: list[tuple[float, float]] = []
+        self.dots: list[tuple[float, float]] = []
+        self._lane_of: dict[tuple[int, str], float] = {}
+        self._lane_idx: dict[int, int] = {}
+        self._perim = {"up": 0, "down": 0}
+        self._gap_used: dict[int, int] = {}
+
+    # -- helpers ------------------------------------------------------------
+    def _lane(self, channel: int, key: str) -> float:
+        k = (channel, key)
+        if k in self._lane_of:
+            return self._lane_of[k]
+        left = self.lay.col_right.get(max(channel - 1, 0), self.lay.x_of_level[channel])
+        right = self.lay.x_of_level.get(channel, left + H_GAP)
+        idx = self._lane_idx.get(channel, 0)
+        self._lane_idx[channel] = idx + 1
+        x = min(left + 30.0 + idx * LANE_STEP, right - 24.0)
+        self._lane_of[k] = x
+        return x
+
+    def _corridor(self, sy: float, dy: float, x0: float, x1: float) -> float:
+        """Pick a horizontal strip between gates, inside the columns crossed.
+
+        Scoring is the extra wire length, so a strip between the two pins wins
+        over one that forces the wire to double back.
+        """
+        lo_b, hi_b = min(x0, x1), max(x0, x1)
+        bands = sorted(
+            (n.y - 12.0, n.y + n.h + 12.0)
+            for n in self.lay.nodes.values()
+            if n.right > lo_b and n.x < hi_b
+        )
+        merged: list[list[float]] = []
+        for a, b in bands:
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        spans: list[tuple[float, float]] = []
+        prev = self.lay.top - 80.0
+        for a, b in merged:
+            spans.append((prev, a))
+            prev = max(prev, b)
+        spans.append((prev, self.lay.bottom + 80.0))
+
+        near, far = min(sy, dy), max(sy, dy)
+        best = None
+        for lo, hi in spans:
+            if hi - lo < 16.0:
+                continue
+            key = (round(lo), round(hi))
+            used = self._gap_used.get(key, 0)
+            if used >= 3:
+                continue
+            if hi >= near and lo <= far:  # strip overlaps the span we must cross
+                y = min(max((near + far) / 2.0, lo + 8.0), hi - 8.0)
+            elif hi < near:  # strip is above the two pins: hug its lower edge
+                y = hi - 8.0
+            else:  # strip is below: hug its upper edge
+                y = lo + 8.0
+            y = min(y + used * 14.0, hi - 8.0)
+            # a jog shorter than this reads as a glitch: push it further out
+            if abs(y - dy) < 22.0:
+                for alt in (dy - 26.0, dy + 26.0):
+                    if lo + 7.0 <= alt <= hi - 7.0:
+                        y = alt
+                        break
+            score = abs(sy - y) + abs(y - dy)
+            if best is None or score < best[0]:
+                best = (score, key, y)
+        if best is None:
+            side = "up" if (sy + dy) / 2.0 < (self.lay.top + self.lay.bottom) / 2 else "down"
+            n = self._perim[side]
+            self._perim[side] = n + 1
+            base = self.lay.top - 60.0 if side == "up" else self.lay.bottom + 60.0
+            return base - n * 14.0 if side == "up" else base + n * 14.0
+        _, key, y = best
+        self._gap_used[key] = self._gap_used.get(key, 0) + 1
+        return y
+
+    def _add_polyline(self, net: str, pts: list[tuple[float, float]]) -> None:
+        cleaned: list[tuple[float, float]] = []
+        for p in pts:
+            if cleaned and abs(p[0] - cleaned[-1][0]) < 0.01 and abs(p[1] - cleaned[-1][1]) < 0.01:
+                continue
+            cleaned.append(p)
+        out = [cleaned[0]]
+        for i in range(1, len(cleaned) - 1):
+            p0, p1, p2 = out[-1], cleaned[i], cleaned[i + 1]
+            if (abs(p0[0] - p1[0]) < 0.01 and abs(p1[0] - p2[0]) < 0.01) or (
+                abs(p0[1] - p1[1]) < 0.01 and abs(p1[1] - p2[1]) < 0.01
+            ):
+                continue
+            out.append(p1)
+        out.append(cleaned[-1])
+        for p, q in zip(out, out[1:]):
+            if abs(p[1] - q[1]) < 0.01:
+                self.segs.append(Seg(net, "h", min(p[0], q[0]), max(p[0], q[0]), p[1]))
+            else:
+                self.segs.append(Seg(net, "v", min(p[1], q[1]), max(p[1], q[1]), p[0]))
+
+    # -- main ---------------------------------------------------------------
+    def route(self) -> None:
+        lay = self.lay
+        plans = []
+        for e in lay.edges:
+            src = lay.nodes[e.src]
+            dst = lay.nodes[e.dst]
+            sx, sy = src.out_port()
+            dx, dy = dst.in_port(e.index)
+            if e.inv:
+                dx -= 2 * BUBBLE
+            plans.append(
+                {
+                    "net": e.src,
+                    "sx": sx,
+                    "sy": sy,
+                    "slevel": src.level,
+                    "dlevel": dst.level,
+                    "dx": dx,
+                    "dy": dy,
+                }
+            )
+        self._plan_lanes(plans)
+        for p in plans:
+            if p["dlevel"] == p["slevel"] + 1:
+                lane = self._lane(p["dlevel"], p["net"])
+                self._add_polyline(
+                    p["net"],
+                    [(p["sx"], p["sy"]), (lane, p["sy"]), (lane, p["dy"]), (p["dx"], p["dy"])],
+                )
+            else:
+                ls = self._lane(p["slevel"] + 1, p["net"])
+                ld = self._lane(p["dlevel"], p["net"])
+                py = self._corridor(p["sy"], p["dy"], ls, ld)
+                self._add_polyline(
+                    p["net"],
+                    [(p["sx"], p["sy"]), (ls, p["sy"]), (ls, py),
+                     (ld, py), (ld, p["dy"]), (p["dx"], p["dy"])],
+                )
+
+        self._split_and_dedupe()
+        self._find_hops()
+        self._find_dots()
+
+    def _plan_lanes(self, plans: list[dict]) -> None:
+        """Give every net a lane per channel, ordered by destination height.
+
+        Nets that feed the upper gates get the lanes closest to the inputs, so
+        their stubs stop before they reach the buses of lower nets.
+        """
+        usage: dict[int, dict[str, list[float]]] = {}
+        for p in plans:
+            chans = (
+                {p["dlevel"]}
+                if p["dlevel"] == p["slevel"] + 1
+                else {p["slevel"] + 1, p["dlevel"]}
+            )
+            for ch in chans:
+                usage.setdefault(ch, {}).setdefault(p["net"], []).append(p["sy"])
+        for ch, nets in usage.items():
+            # lane order follows the source rows: a stub then runs to its own
+            # lane without having to cross the buses of the nets above it
+            ordered = sorted(nets, key=lambda n: min(nets[n]))
+            left = self.lay.col_right.get(max(ch - 1, 0), self.lay.x_of_level[ch])
+            right = self.lay.x_of_level.get(ch, left + H_GAP)
+            # spread the lanes over the whole channel instead of bunching them
+            # right after the source column
+            span_lo, span_hi = left + 34.0, right - 26.0
+            n = len(ordered)
+            for i, net in enumerate(ordered):
+                if n == 1:
+                    x = span_lo
+                else:
+                    x = span_lo + (span_hi - span_lo) * i / (n - 1)
+                self._lane_of[(ch, net)] = x
+            self._lane_idx[ch] = n
+
+    def _split_and_dedupe(self) -> None:
+        by_net: dict[str, list[Seg]] = {}
+        for s in self.segs:
+            by_net.setdefault(s.net, []).append(s)
+        out: list[Seg] = []
+        for net, segs in by_net.items():
+            xs = {s.c for s in segs if s.kind == "v"}
+            ys = {s.c for s in segs if s.kind == "h"}
+            for s in segs:
+                if s.kind == "h":
+                    cuts = ys | xs
+                else:
+                    cuts = xs | ys
+                points = sorted({p for p in cuts if s.a + 0.05 < p < s.b - 0.05})
+                prev = s.a
+                for p in points + [s.b]:
+                    out.append(Seg(net, s.kind, prev, p, s.c))
+                    prev = p
+        seen: set[tuple] = set()
+        unique: list[Seg] = []
+        for s in out:
+            key = (s.net, s.kind, round(s.a, 2), round(s.b, 2), round(s.c, 2))
+            if key in seen or s.b - s.a < 0.05:
+                continue
+            seen.add(key)
+            unique.append(s)
+        self.segs = unique
+
+    def _find_hops(self) -> None:
+        verticals = [s for s in self.segs if s.kind == "v"]
+        self.hops = []
+        gap = HOP_R + 12  # never hop right next to a corner or a pin
+        for s in self.segs:
+            if s.kind != "h":
+                continue
+            xs = []
+            for v in verticals:
+                if v.net == s.net:
+                    continue
+                if s.a + gap < v.c < s.b - gap and v.a + 5 < s.c < v.b - 5:
+                    xs.append(v.c)
+            xs.sort()
+            keep: list[float] = []
+            for x in xs:
+                if not keep or x - keep[-1] > 2 * HOP_R + 6:
+                    keep.append(x)
+            self.hops.extend((x, s.c) for x in keep)
+
+    def _find_dots(self) -> None:
+        deg: Counter = Counter()
+        for s in self.segs:
+            if s.kind == "h":
+                deg[(round(s.a, 2), round(s.c, 2))] += 1
+                deg[(round(s.b, 2), round(s.c, 2))] += 1
+            else:
+                deg[(round(s.c, 2), round(s.a, 2))] += 1
+                deg[(round(s.c, 2), round(s.b, 2))] += 1
+        self.dots = [(x, y) for (x, y), d in deg.items() if d >= 3]
+
+    # -- svg ----------------------------------------------------------------
+    def wire_svg(self, pal: dict) -> list[str]:
+        hop_by_y: dict[float, list[float]] = {}
+        for x, y in self.hops:
+            hop_by_y.setdefault(round(y, 2), []).append(x)
+        els: list[str] = []
+        for s in self.segs:
+            if s.kind == "h":
+                xs = sorted(hop_by_y.get(round(s.c, 2), []))
+                xs = [x for x in xs if s.a + HOP_R < x < s.b - HOP_R]
+                if not xs:
+                    els.append(self._line(s.a, s.c, s.b, s.c))
+                    continue
+                d = [f"M{s.a:.1f},{s.c:.1f}"]
+                for x in xs:
+                    d.append(f"H{x - HOP_R:.1f}")
+                    d.append(f"A{HOP_R},{HOP_R} 0 0 1 {x + HOP_R:.1f},{s.c:.1f}")
+                d.append(f"H{s.b:.1f}")
+                els.append(f'<path d="{" ".join(d)}"/>')
+            else:
+                els.append(self._line(s.c, s.a, s.c, s.b))
+        head = (
+            f'<g fill="none" stroke="{pal["wire"]}" stroke-width="{WIRE_W}" '
+            f'stroke-linecap="square" stroke-linejoin="miter">'
+        )
+        return [head] + els + ["</g>"]
+
+    @staticmethod
+    def _line(x1: float, y1: float, x2: float, y2: float) -> str:
+        return f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"/>'
+
+
+# ---------------------------------------------------------------------------
+# gate symbols
+# ---------------------------------------------------------------------------
+
+
+def _gate_svg(node: LNode, pal: dict, symbols: str) -> list[str]:
+    g = node.gate
+    assert g is not None
+    x, y, h = node.x, node.y, node.h
+    body_w = node.body_w
+    stroke = (
+        f'fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
+        f'stroke-width="{OUTLINE_W}"'
+    )
+    els: list[str] = []
+
+    if symbols == "gb":
+        els.append(
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{body_w:.1f}" height="{h:.1f}" {stroke}/>'
+        )
+        label = QUALIFIER.get(g.type, "&")
+        size = 26.0 if label in ("&", "=1") else 23.0
+        els.append(
+            f'<text x="{x + body_w / 2:.1f}" y="{node.cy + size * 0.36:.1f}" '
+            f'font-size="{size}" text-anchor="middle" fill="{pal["ink"]}">{_esc(label)}</text>'
+        )
+        if node.bubbled:
+            els.append(
+                f'<circle cx="{x + body_w + BUBBLE:.1f}" cy="{node.cy:.1f}" r="{BUBBLE}" '
+                f'fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
+                f'stroke-width="{OUTLINE_W}"/>'
+            )
+        return els
+
+    # ANSI / IEEE distinctive shapes
     r = h / 2.0
+    if g.type == "NOT":
+        tri = body_w
+        els.append(
+            f'<path d="M{x:.1f},{y:.1f} L{x:.1f},{y + h:.1f} L{x + tri:.1f},{node.cy:.1f} Z" '
+            f'{stroke} stroke-linejoin="miter"/>'
+        )
+        els.append(
+            f'<circle cx="{x + tri + BUBBLE:.1f}" cy="{node.cy:.1f}" r="{BUBBLE}" '
+            f'fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
+            f'stroke-width="{OUTLINE_W}"/>'
+        )
+        els.append(
+            f'<text x="{x + body_w / 2:.1f}" y="{y - 9:.1f}" font-size="11" '
+            f'text-anchor="middle" fill="{pal["muted"]}">NOT</text>'
+        )
+        return els
 
-    if gtype == "NOT":
-        tri_w = w - 2 * BUBBLE
-        d = f"M{x},{y} L{x},{y + h} L{x + tri_w},{y + h / 2} Z"
-        bubbles.append((x + tri_w + BUBBLE, y + h / 2, BUBBLE))
-        return d, bubbles
+    if g.type in ("AND", "NAND"):
+        d = (
+            f"M{x:.1f},{y:.1f} L{x + body_w - r:.1f},{y:.1f} "
+            f"A{r},{r} 0 0 1 {x + body_w - r:.1f},{y + h:.1f} L{x:.1f},{y + h:.1f} Z"
+        )
+    else:
+        # classic OR: bulged top/bottom, pointed nose, concave back
+        d = (
+            f"M{x:.1f},{y:.1f} "
+            f"C{x + body_w * 0.42:.1f},{y + h * 0.05:.1f} "
+            f"{x + body_w * 0.70:.1f},{y + h * 0.18:.1f} {x + body_w:.1f},{y + h * 0.5:.1f} "
+            f"C{x + body_w * 0.70:.1f},{y + h * 0.82:.1f} "
+            f"{x + body_w * 0.42:.1f},{y + h * 0.95:.1f} {x:.1f},{y + h:.1f} "
+            f"C{x + body_w * 0.30:.1f},{y + h * 0.66:.1f} "
+            f"{x + body_w * 0.30:.1f},{y + h * 0.34:.1f} {x:.1f},{y:.1f} Z"
+        )
+        if g.type in ("XOR", "XNOR"):
+            d += (
+                f" M{x - 10:.1f},{y:.1f} "
+                f"C{x + body_w * 0.18 - 10:.1f},{y + h * 0.32:.1f} "
+                f"{x + body_w * 0.18 - 10:.1f},{y + h * 0.68:.1f} {x - 10:.1f},{y + h:.1f}"
+            )
+    els.append(f'<path d="{d}" {stroke} stroke-linejoin="round"/>')
+    if g.type in ("NAND", "NOR", "XNOR"):
+        els.append(
+            f'<circle cx="{x + body_w + BUBBLE:.1f}" cy="{node.cy:.1f}" r="{BUBBLE}" '
+            f'fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
+            f'stroke-width="{OUTLINE_W}"/>'
+        )
+    els.append(
+        f'<text x="{x + body_w / 2 - 2:.1f}" y="{node.cy + 4.5:.1f}" font-size="12" '
+        f'font-weight="600" text-anchor="middle" fill="{pal["ink"]}" '
+        f'letter-spacing="0.3">{_esc(g.type)}</text>'
+    )
+    return els
 
-    body_w = w - 2 * BUBBLE if gtype in ("NAND", "NOR", "XNOR") else w
-    if gtype in ("AND", "NAND"):
-        d = (
-            f"M{x},{y} L{x + body_w - r},{y} "
-            f"A{r},{r} 0 0 1 {x + body_w - r},{y + h} L{x},{y + h} Z"
-        )
-    else:  # OR family
-        d = (
-            f"M{x},{y} Q{x + body_w * 0.62},{y + h * 0.08} {x + body_w},{y + h * 0.5} "
-            f"Q{x + body_w * 0.62},{y + h * 0.92} {x},{y + h} "
-            f"Q{x + body_w * 0.34},{y + h * 0.5} {x},{y} Z"
-        )
-    if gtype in ("XOR", "XNOR"):
-        d += (
-            f" M{x - 8},{y} Q{x + body_w * 0.22 - 8},{y + h / 2} {x - 8},{y + h}"
-        )
-    if gtype in ("NAND", "NOR", "XNOR"):
-        bubbles.append((x + body_w, y + h / 2, BUBBLE))
-    return d, bubbles
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
 
 
 def render_svg(
     circuit: Circuit,
     *,
     theme: str = "light",
+    symbols: str = "gb",
     title: str | None = None,
     show_nets: bool = False,
 ) -> str:
     pal = THEMES.get(theme, THEMES["light"])
-    lay = _Layout(circuit)
+    symbols = "ansi" if str(symbols).lower() in ("ansi", "ieee", "us") else "gb"
+
+    lay = Layout(circuit)
     lay.build()
     lay.order()
     lay.place()
-    diagram_w, height = lay.bounds()
+    router = Router(lay)
+    router.route()
+
+    xs = [n.x for n in lay.nodes.values()] + [n.right for n in lay.nodes.values()]
+    ys = [n.y for n in lay.nodes.values()] + [n.y + n.h for n in lay.nodes.values()]
+    for s in router.segs:
+        if s.kind == "h":
+            xs += [s.a, s.b]
+            ys.append(s.c)
+        else:
+            xs.append(s.c)
+            ys += [s.a, s.b]
+    left = min(xs) - MARGIN
+    right = max(xs) + MARGIN
 
     head_main = title or f"Logic circuit: {circuit.expression}"
     head_sub = f"F = {circuit.simplified}"
@@ -368,206 +735,119 @@ def render_svg(
         f"  |  gates allowed: {', '.join(circuit.gates_allowed)}"
     )
 
-    width = max(diagram_w + MARGIN, _text_w(head_main, 15) + 2 * MARGIN, 560.0)
-    width = max(width, _text_w(head_meta, 11) + 2 * MARGIN)
-    sub_cap = max(width - 2 * MARGIN, 480.0)
-    head_sub = _fit(head_sub, 13, min(sub_cap, 1100.0))
-    width = max(width, _text_w(head_sub, 13, mono=True) + 2 * MARGIN)
+    # the header always sits above the drawing, so a routed wire can never
+    # run through the title block
+    head_h = 88.0
+    head_top = min(ys) - 34.0 - head_h
+    top = head_top - 18.0
+    bottom = max(ys) + MARGIN + 30
+    title_x = max(MARGIN, left)
+
+    width = max(right - left, _text_w(head_main, 20) + 2 * MARGIN,
+                _text_w(head_meta, 12) + 2 * MARGIN)
+    head_sub = _fit(head_sub, 16, width - 2 * MARGIN)
+    width = max(width, _text_w(head_sub, 16) + 2 * MARGIN)
+    height = bottom - top
 
     out: list[str] = []
     add = out.append
     add(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0f}" '
-        f'height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '
-        f'font-family="{FONT}">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0f}" height="{height:.0f}" '
+        f'viewBox="{left:.1f} {top:.1f} {width:.0f} {height:.0f}" font-family="{FONT}">'
     )
-    add(f'<rect width="100%" height="100%" fill="{pal["bg"]}"/>')
     add(
-        f'<text x="{MARGIN}" y="34" font-size="15" font-weight="600" '
+        f'<rect x="{left:.1f}" y="{top:.1f}" width="{width:.0f}" height="{height:.0f}" '
+        f'fill="{pal["bg"]}"/>'
+    )
+    add(
+        f'<text x="{title_x:.1f}" y="{head_top + 30:.1f}" font-size="20" font-weight="600" '
         f'fill="{pal["ink"]}">{_esc(head_main)}</text>'
     )
     add(
-        f'<text x="{MARGIN}" y="56" font-size="13" fill="{pal["accent"]}" '
-        f'font-family="{MONO}">{_esc(head_sub)}</text>'
+        f'<text x="{title_x:.1f}" y="{head_top + 58:.1f}" font-size="16" '
+        f'font-style="italic" fill="{pal["ink"]}">{_esc(head_sub)}</text>'
     )
     add(
-        f'<text x="{MARGIN}" y="72" font-size="10.5" fill="{pal["muted"]}">'
-        f"{_esc(head_meta)}</text>"
+        f'<text x="{title_x:.1f}" y="{head_top + 78:.1f}" font-size="11.5" '
+        f'fill="{pal["muted"]}">{_esc(head_meta)}</text>'
     )
     add(
-        f'<line x1="{MARGIN}" y1="{HEADER_H}" x2="{width - MARGIN}" y2="{HEADER_H}" '
+        f'<line x1="{title_x:.1f}" y1="{head_top + head_h - 4:.1f}" '
+        f'x2="{left + width - MARGIN:.1f}" y2="{head_top + head_h - 4:.1f}" '
         f'stroke="{pal["frame"]}" stroke-width="1"/>'
     )
 
-    # ---- wires -----------------------------------------------------------
-    fanout: dict[str, list[Edge]] = {}
-    for e in lay.edges:
-        fanout.setdefault(e.src, []).append(e)
+    out.extend(router.wire_svg(pal))
+    for x, y in router.dots:
+        add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{pal["wire"]}"/>')
 
-    # One routing lane per net, allocated per channel (the gap just left of the
-    # column the net feeds) so parallel verticals never overlap.
-    routes = []
-    for src, edges in fanout.items():
-        node = lay.nodes[src]
-        sx, sy = node.out_port()
-        targets = []
-        for e in edges:
-            dst = lay.nodes[e.dst]
-            dx, dy = dst.in_port(e.index)
-            if e.inv:
-                dx -= 2 * 4.0
-            targets.append((dx, dy))
-        targets.sort(key=lambda t: t[1])
-        channel = min(lay.nodes[e.dst].level for e in edges)
-        routes.append({"src": src, "sx": sx, "sy": sy, "targets": targets, "channel": channel})
-
-    lanes: dict[int, list[dict]] = {}
-    for r in routes:
-        lanes.setdefault(r["channel"], []).append(r)
-    for channel, group in lanes.items():
-        group.sort(key=lambda r: (sum(t[1] for t in r["targets"]) / len(r["targets"])))
-        left = lay.x_of_level[max(channel - 1, 0)]
-        left_edge = lay.col_right.get(max(channel - 1, 0), left)
-        right = lay.x_of_level[channel]
-        span = max(right - left_edge - 26.0, 12.0)
-        step = 8.0 if len(group) > 1 else 0.0
-        step = min(step, span / max(len(group) - 1, 1))
-        for i, r in enumerate(group):
-            lane = left_edge + 18.0 + i * step
-            r["lane"] = min(lane, right - 12.0)
-
-    wire_paths: list[str] = []
-    dots: list[tuple[float, float]] = []
-    for r in routes:
-        sx, sy, lane = r["sx"], r["sy"], r["lane"]
-        targets = r["targets"]
-        if len(targets) == 1:
-            dx, dy = targets[0]
-            if abs(dy - sy) < 0.5:
-                wire_paths.append(f"M{sx:.1f},{sy:.1f} H{dx:.1f}")
-            else:
-                wire_paths.append(f"M{sx:.1f},{sy:.1f} H{lane:.1f} V{dy:.1f} H{dx:.1f}")
-            continue
-        ys = [t[1] for t in targets]
-        top, bot = min(ys), max(ys)
-        wire_paths.append(f"M{sx:.1f},{sy:.1f} H{lane:.1f}")
-        wire_paths.append(f"M{lane:.1f},{top:.1f} V{bot:.1f}")
-        for dx, dy in targets:
-            wire_paths.append(f"M{lane:.1f},{dy:.1f} H{dx:.1f}")
-            if top + 0.5 < dy < bot - 0.5:
-                dots.append((lane, dy))
-        if top + 0.5 < sy < bot - 0.5:
-            dots.append((lane, sy))
-
-    add(
-        f'<g fill="none" stroke="{pal["wire"]}" stroke-width="1.4" '
-        f'stroke-linecap="square">'
-    )
-    for d in wire_paths:
-        add(f'<path d="{d}"/>')
-    add("</g>")
-    for cx, cy in dots:
-        add(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3" fill="{pal["dot"]}"/>')
-
-    # ---- nodes -----------------------------------------------------------
     for node in lay.nodes.values():
         if node.kind == "input":
-            tip_x = node.x + node.w
+            tip = node.x + node.w
             add(
-                f'<circle cx="{tip_x:.1f}" cy="{node.cy:.1f}" r="2.6" '
-                f'fill="{pal["accent"]}"/>'
+                f'<rect x="{tip - 5:.1f}" y="{node.cy - 5:.1f}" width="10" height="10" '
+                f'fill="{pal["term"]}"/>'
             )
             add(
-                f'<text x="{tip_x - 10:.1f}" y="{node.cy + 4.5:.1f}" font-size="13" '
-                f'font-family="{MONO}" text-anchor="end" fill="{pal["ink"]}">'
-                f"{_esc(node.label)}</text>"
+                f'<text x="{tip - 14:.1f}" y="{node.cy + 6:.1f}" font-size="17" '
+                f'text-anchor="end" fill="{pal["ink"]}">{_esc(node.label)}</text>'
             )
         elif node.kind == "const":
             add(
                 f'<rect x="{node.x:.1f}" y="{node.y:.1f}" width="{node.w:.1f}" '
-                f'height="{node.h:.1f}" rx="4" fill="{pal["accent_soft"]}" '
-                f'stroke="{pal["gate_stroke"]}" stroke-width="1.2"/>'
+                f'height="{node.h:.1f}" fill="{pal["gate_fill"]}" '
+                f'stroke="{pal["gate_stroke"]}" stroke-width="{OUTLINE_W}"/>'
             )
             add(
-                f'<text x="{node.x + node.w / 2:.1f}" y="{node.cy + 4.5:.1f}" '
-                f'font-size="12" font-family="{MONO}" text-anchor="middle" '
-                f'fill="{pal["ink"]}">{node.label}</text>'
+                f'<text x="{node.x + node.w / 2:.1f}" y="{node.cy + 6:.1f}" font-size="17" '
+                f'text-anchor="middle" fill="{pal["ink"]}">{node.label}</text>'
             )
         elif node.kind == "output":
             add(
-                f'<circle cx="{node.x:.1f}" cy="{node.cy:.1f}" r="2.6" '
-                f'fill="{pal["accent"]}"/>'
+                f'<rect x="{node.x - 5:.1f}" y="{node.cy - 5:.1f}" width="10" height="10" '
+                f'fill="{pal["term"]}"/>'
             )
             add(
-                f'<text x="{node.x + 10:.1f}" y="{node.cy + 4.5:.1f}" font-size="13" '
-                f'font-family="{MONO}" fill="{pal["accent"]}" font-weight="600">'
-                f"{_esc(node.label)}</text>"
+                f'<text x="{node.x + 14:.1f}" y="{node.cy + 6:.1f}" font-size="17" '
+                f'fill="{pal["ink"]}">{_esc(node.label)}</text>'
             )
         else:
-            d, bubbles = _gate_path(node)
-            add(
-                f'<path d="{d}" fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
-                f'stroke-width="1.6" stroke-linejoin="round"/>'
-            )
-            for cx, cy, r in bubbles:
-                add(
-                    f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" '
-                    f'fill="{pal["gate_fill"]}" stroke="{pal["gate_stroke"]}" '
-                    f'stroke-width="1.6"/>'
-                )
-            if node.gate is not None:
-                label = node.gate.type
-                if label == "NOT":
-                    add(
-                        f'<text x="{node.x + node.w / 2:.1f}" y="{node.y - 7:.1f}" '
-                        f'font-size="9.5" text-anchor="middle" '
-                        f'fill="{pal["muted"]}">NOT</text>'
-                    )
-                else:
-                    add(
-                        f'<text x="{node.x + node.w / 2 - 4:.1f}" y="{node.cy + 3.8:.1f}" '
-                        f'font-size="10.5" font-weight="600" text-anchor="middle" '
-                        f'fill="{pal["ink"]}" letter-spacing="0.4">'
-                        f"{_esc(label)}</text>"
-                    )
+            out.extend(_gate_svg(node, pal, symbols))
 
-    # ---- pin bubbles -----------------------------------------------------
     for e in lay.edges:
         if not e.inv:
             continue
         dst = lay.nodes[e.dst]
         px, py = dst.in_port(e.index)
         add(
-            f'<circle cx="{px - 4:.1f}" cy="{py:.1f}" r="4" fill="{pal["bg"]}" '
-            f'stroke="{pal["gate_stroke"]}" stroke-width="1.3"/>'
+            f'<circle cx="{px - BUBBLE:.1f}" cy="{py:.1f}" r="{BUBBLE}" '
+            f'fill="{pal["bg"]}" stroke="{pal["gate_stroke"]}" stroke-width="{OUTLINE_W}"/>'
         )
 
-    # ---- optional net labels --------------------------------------------
     if show_nets and circuit.gates:
         for g in circuit.gates:
             node = lay.nodes.get(f"gate:{g.gid}")
             if node is None:
                 continue
             add(
-                f'<text x="{node.right + 6:.1f}" y="{node.cy - 7:.1f}" font-size="9" '
-                f'font-family="{MONO}" fill="{pal["muted"]}">{_esc(g.output)}</text>'
+                f'<text x="{node.right + 8:.1f}" y="{node.cy - 9:.1f}" font-size="11" '
+                f'fill="{pal["muted"]}">{_esc(g.output)}</text>'
             )
 
-    # ---- footer ----------------------------------------------------------
-    if not circuit.gates:
-        foot = "no gates: the output is driven directly"
-    elif any(len(g.inputs) > 2 for g in circuit.gates):
-        foot = "2-input gates except NOT; gate fan-in follows the term width"
-    else:
-        foot = "all gates are 2-input except NOT"
     if circuit.warnings:
         foot = circuit.warnings[0]
+    elif not circuit.gates:
+        foot = "no gates: the output is driven directly"
+    elif any(len(g.inputs) > 3 for g in circuit.gates):
+        foot = f"{symbols.upper()} symbols; gate fan-in follows the term width"
+    else:
+        foot = f"{symbols.upper()} symbols; all gates are 2-input except NOT"
     add(
-        f'<text x="{MARGIN}" y="{height - 14:.0f}" font-size="9.5" '
+        f'<text x="{title_x:.1f}" y="{bottom - 12:.1f}" font-size="10.5" '
         f'fill="{pal["muted"]}">{_esc(foot)}</text>'
     )
     add(
-        f'<text x="{width - MARGIN:.0f}" y="{height - 14:.0f}" font-size="9.5" '
+        f'<text x="{left + width - MARGIN:.1f}" y="{bottom - 12:.1f}" font-size="10.5" '
         f'text-anchor="end" fill="{pal["muted"]}">xos-digi-jietou</text>'
     )
     add("</svg>")

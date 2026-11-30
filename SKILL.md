@@ -40,7 +40,7 @@ description: >
 
 ```bash
 python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
-python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR -o sum.svg
+python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR --symbols ansi -o sum.svg
 python scripts/generate_circuit.py "a&b|c&d" --gates NAND --simplify minimal -o nand.svg
 python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 stdout
 ```
@@ -60,6 +60,15 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 4. **出图并自检**。退出码 0 才代表成功；非 0 时按错误信息调整参数，不要重复同样的调用。
 5. **交付**。SVG 直接给用户看；要贴 GitHub/PR 用 `-f mermaid`；要程序化处理用 `-f json`。
 
+## 图的读法
+
+- **门符号**：`--symbols gb`（默认，国标/IEC）用矩形加限定符 `&`(与)、`≥1`(或)、
+  `=1`(异或)、`1`(非)，取反画成输出端小圆圈；`--symbols ansi` 用 IEEE 特征形状。
+- **端子**：左侧输入、右侧输出都是实心方块，旁边是信号名，输出写 `F = ...`。
+- **连线**：正交走线，扇出汇合处有实心圆点；**两条线交叉时横向那条画半圆跨线弧**，
+  跨线不加点，所以"有点=连接、有弧=不连接"。
+- **避让**：需要跨列的连线走门行之间的空档，不会从门体后面穿过（因此不会有"线断掉"的错觉）。
+
 ## 参数速查
 
 | 参数 | 取值 | 默认 | 作用 |
@@ -71,7 +80,8 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 | `--max-gates` | 整数 | 不限 | 门数上限，超限报错 |
 | `--max-levels` | 整数 | 不限 | 逻辑级数（深度）上限 |
 | `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量显示大小写规范化 |
-| `--theme` | `light` / `dark` | `light` | SVG 配色 |
+| `--symbols` | `gb` / `ansi` | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
+| `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |
 | `-o/--out` | 文件或目录 | stdout | 输出位置 |
 | `--check` | flag | 关 | 只校验，输出 JSON 报告 |

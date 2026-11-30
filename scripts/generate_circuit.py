@@ -82,6 +82,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="normalise variable names on output (default: keep)",
     )
     p.add_argument("--theme", default="light", choices=("light", "dark"), help="SVG colour theme")
+    p.add_argument(
+        "--symbols", default="gb", choices=("gb", "ansi"),
+        help="gate symbol family: gb = GB/T 4728 (IEC) rectangles with &, >=1, =1, 1; "
+             "ansi = IEEE distinctive shapes (default: gb)",
+    )
     p.add_argument("--title", help="override the diagram title")
     p.add_argument("--show-nets", action="store_true", help="label internal nets in the SVG")
     p.add_argument(
@@ -226,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                 "gate_set": list(circuit.gates_allowed),
                 "simplify": args.simplify,
                 "form": form,
+                "symbols": args.symbols,
                 "warnings": circuit.warnings,
             }
             print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -241,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
 
         rendered = {
             "svg": lambda: svg_render.render_svg(
-                circuit, theme=args.theme, title=args.title, show_nets=args.show_nets
+                circuit, theme=args.theme, symbols=args.symbols,
+                title=args.title, show_nets=args.show_nets
             ),
             "text": lambda: text_render.render_text(circuit),
             "mermaid": lambda: text_render.render_mermaid(circuit),

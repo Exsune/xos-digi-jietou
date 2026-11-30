@@ -95,9 +95,23 @@ constraint error: two-level minimisation supports at most 12 variables, got 13
 | 参数 | 说明 |
 |---|---|
 | `--var-case keep\|upper\|lower` | 输出前统一变量名大小写，`keep` 保持原样 |
-| `--theme light\|dark` | SVG 配色，默认 light |
+| `--symbols gb\|ansi` | 门符号体系，见下 |
+| `--theme light\|dark` | `light` 为纸面黑白（黑线、白底、衬线字），`dark` 为深色版 |
 | `--title TEXT` | 覆盖图标题（默认 `Logic circuit: <表达式>`） |
 | `--show-nets` | 在门输出旁标注内部网络名（`n1`、`n2`…） |
+
+### 门符号体系 `--symbols`
+
+| 类型 | `gb`（默认，GB/T 4728 ≈ IEC 60617） | `ansi`（IEEE / 国际通用特征形状） |
+|---|---|---|
+| AND | 矩形 + `&` | D 形 |
+| OR | 矩形 + `≥1` | 弧形 |
+| XOR | 矩形 + `=1` | 弧形 + 前一条弧 |
+| NOT | 矩形 + `1` + 输出小圆 | 三角形 + 小圆 |
+| NAND / NOR / XNOR | 同 AND/OR/XOR，加输出小圆 | 同左 |
+
+两种符号只影响外观，网表、门数、深度完全一致。几何尺寸也一致，所以同一张图
+换符号不会改变布局。别名：`ieee`、`us` 等价于 `ansi`。
 
 ## 8. 输出控制
 

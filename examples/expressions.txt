@@ -3,6 +3,8 @@
 # 每行是一个表达式，行尾注释是推荐参数与实测结果；复制使用时去掉 "#" 之后的部分。
 #   python scripts/generate_circuit.py "<表达式>" [参数] -o out.svg
 #
+# 常用开关：--symbols gb|ansi 门符号   --theme light|dark 配色   -f svg|text|mermaid|json
+#
 # ---------------------------------------------------------------- 基础
 a & b | c & d                                   # 默认；3 门 (ANDx2 ORx1)，深度 2
 (a | b) & (c | d)                               # 默认；3 门 (ANDx1 ORx2)，深度 2

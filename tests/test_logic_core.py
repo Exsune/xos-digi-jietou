@@ -131,13 +131,39 @@ class RenderTests(unittest.TestCase):
     def test_svg_is_wellformed_ish(self):
         tree = core.simplify(core.parse("(a | b) & (~a | c)"), "minimal")
         circuit = core.build_circuit(tree, expression="x", gates_allowed=list(core.GATE_TYPES))
-        svg = svg_render.render_svg(circuit, theme="dark")
-        self.assertTrue(svg.startswith("<svg"))
-        self.assertTrue(svg.rstrip().endswith("</svg>"))
-        self.assertIn('height="', svg)
-        self.assertGreaterEqual(svg.count("<path"), circuit.gate_count)
-        for gate in circuit.gates:
-            self.assertIn(gate.type, svg)
+        for symbols in ("gb", "ansi"):
+            svg = svg_render.render_svg(circuit, theme="dark", symbols=symbols)
+            self.assertTrue(svg.startswith("<svg"), symbols)
+            self.assertTrue(svg.rstrip().endswith("</svg>"), symbols)
+            self.assertIn('height="', svg)
+            counted = svg.count("<rect") if symbols == "gb" else svg.count("<path")
+            self.assertGreaterEqual(counted, circuit.gate_count, symbols)
+            for gate in circuit.gates:
+                self.assertIn(gate.type if symbols == "ansi" else "&", svg)
+
+    def test_wires_reach_every_pin(self):
+        tree = core.simplify(core.parse("a & b | a & ~b & cin"), "basic")
+        circuit = core.build_circuit(tree, expression="x", gates_allowed=list(core.GATE_TYPES))
+        lay = svg_render.Layout(circuit)
+        lay.build()
+        lay.order()
+        lay.place()
+        router = svg_render.Router(lay)
+        router.route()
+        ends = set()
+        for s in router.segs:
+            if s.kind == "h":
+                ends.update({(round(s.a, 1), round(s.c, 1)), (round(s.b, 1), round(s.c, 1))})
+            else:
+                ends.update({(round(s.c, 1), round(s.a, 1)), (round(s.c, 1), round(s.b, 1))})
+        for e in lay.edges:
+            src, dst = lay.nodes[e.src], lay.nodes[e.dst]
+            sx, sy = src.out_port()
+            dx, dy = dst.in_port(e.index)
+            if e.inv:
+                dx -= 2 * svg_render.BUBBLE
+            self.assertIn((round(sx, 1), round(sy, 1)), ends, f"source of {e.src}")
+            self.assertIn((round(dx, 1), round(dy, 1)), ends, f"pin {e.index} of {e.dst}")
 
     def test_text_and_mermaid(self):
         circuit = core.build_circuit(

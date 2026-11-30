@@ -16,7 +16,10 @@
   给出最小两级与或式 / 或与式。
 - **尊重工艺约束**：只用 NAND、只用 NOR、禁止反相引脚、门数/层级上限，都会在合成阶段
   生效，超限直接失败而不是悄悄违反。
-- **图能看**：分层布局 + 重心排序减少交叉，正交走线，独立的布线通道，扇出汇合点。
+- **画得像教科书**：正交走线、独立布线通道、扇出汇合点、**交叉处半圆跨线弧**，
+  跨列连线走门行空档而不从门体后面穿过；国标（GB/T 4728）与国际通用（IEEE）两套门符号。
+- **两种符号体系**：`--symbols gb`（默认）矩形门 + `&`/`≥1`/`=1`/`1`；`--symbols ansi`
+  特征形状。
 
 ## 环境
 
@@ -32,10 +35,10 @@ cd xos-digi-jietou
 # 1. 基本出图
 python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
 
-# 2. 全加器 Sum，保留异或门
-python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR -o fa-sum.svg
+# 2. 全加器 Sum，保留异或门，国际通用符号
+python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR --symbols ansi -o fa-sum.svg
 
-# 3. 全加器 Carry，只用 NAND 做两级实现
+# 3. 全加器 Carry，只用 NAND 做两级实现，国标符号（默认）
 python scripts/generate_circuit.py "a & b | a & cin | b & cin" \
     --gates NAND --simplify minimal -o fa-carry.svg
 
@@ -71,7 +74,8 @@ python scripts/generate_circuit.py "a & ~a | b" --check
 | `--max-gates` | 整数 | 不限 | 门数上限 |
 | `--max-levels` | 整数 | 不限 | 逻辑深度上限 |
 | `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量名大小写规范化 |
-| `--theme` | `light` / `dark` | `light` | SVG 配色 |
+| `--symbols` | `gb` / `ansi` | `gb` | 门符号：国标(GB/T 4728) / 国际通用(IEEE) |
+| `--theme` | `light` / `dark` | `light` | 纸面黑白 / 深色 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 输出格式，可逗号组合 |
 | `-o/--out` | 路径 | stdout | 输出文件或目录 |
 | `--check` | flag | 关 | 只校验，打印 JSON 报告 |
@@ -89,6 +93,21 @@ python scripts/generate_circuit.py "a & ~a | b" --check
 | `json` | 程序消费，含完整约束配置与每条连线 |
 
 字段说明见 [`references/output-formats.md`](references/output-formats.md)。
+
+## 两种门符号
+
+| | `--symbols gb`（默认，GB/T 4728 / IEC） | `--symbols ansi`（IEEE 特征形状） |
+|---|---|---|
+| 与 | 矩形 + `&` | D 形 |
+| 或 | 矩形 + `≥1` | 弧形 |
+| 异或 | 矩形 + `=1` | 弧形 + 前弧 |
+| 非 | 矩形 + `1` + 输出小圆 | 三角形 + 小圆 |
+| 与非/或非/同或 | 上述符号 + 输出小圆 | 上述符号 + 输出小圆 |
+
+两种体系共用同一套布局与布线，切换只影响门的外观。
+
+图的读法：左侧输入、右侧输出都是实心方块；扇出汇合处画实心圆点；
+两条线交叉时，横向那条画半圆跨线弧且**不加点**，所以"有点=连接，有弧=不连接"。
 
 ## 目录结构
 
@@ -120,8 +139,11 @@ xos-digi-jietou/
    用精确最小覆盖（先取本质质蕴涵，再分支定界），不是贪心近似。
 4. **门级映射**：按可用门集合选合成策略（与或 / NAND-NAND / NOR-NOR / De Morgan 兜底），
    相同子表达式自动共享（hash-consing）。
-5. **布局**：最长路径分层 → 重心法排序 → 逐列堆叠并保留顺序 → 每个网络分配独立布线通道。
-6. **自检**：网表在 `2^n` 输入上仿真，与化简前函数比对。
+5. **布局与布线**：最长路径分层 → 重心法排序 → 逐列堆叠并保留输入顺序；每个网络按
+   目标高度分配独立布线通道，跨列连线走门行之间的空档（不会从门体后面穿过），
+   交叉点在横向线段上插入半圆跨线弧，只有真正的 T 形汇合才画圆点。
+6. **自检**：运行期把网表在 `2^n` 输入上仿真，与化简前函数比对；布线连通性由
+   `tests/` 保证——每条连线的两端都必须有线段落点。
 
 ## 限制
 
