@@ -294,7 +294,12 @@ class _Parser:
                 # Operators are mandatory; juxtaposition such as "a'b" is rejected
                 raise LogicError(
                     f"position {tok.pos}: missing operator before {tok.value!r}; "
-                    "write the operator explicitly, e.g. \"a' & b\" instead of \"a'b\""
+                    'write the operator explicitly, e.g. "a & b"'
+                )
+            elif tok and tok.kind == "OP" and tok.value in ("NAND", "NOR", "XNOR"):
+                raise LogicError(
+                    f"position {tok.pos}: {tok.value} is not an infix operator; "
+                    "write its negation with ~, e.g. ~(a & b)"
                 )
             else:
                 break

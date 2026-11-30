@@ -48,7 +48,8 @@ python scripts/generate_circuit.py "a&b|c&d" --gates NAND --simplify minimal -o 
 python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 stdout
 ```
 
-不给 `-o` 时结果打到标准输出，不落盘、不留临时文件。
+不给 `-o` 时结果打到标准输出，不落盘、不留临时文件。以上命令在 skill 目录下执行；
+从其他目录调用时把脚本写成绝对路径。
 
 ## 工作流
 

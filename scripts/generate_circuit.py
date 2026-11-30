@@ -189,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.var_case != "keep":
             fn = str.upper if args.var_case == "upper" else str.lower
             tree = core.rename_vars(tree, fn)
+            # the renamed tree is what gets built, so the input order must come
+            # from it: keeping the old names leaves circuit.inputs empty
+            names = core.variables_of(tree)
 
         simplified = core.simplify(tree, args.simplify, form)
         if core.has_xor(simplified) and "XOR" not in gates:
@@ -276,15 +279,21 @@ def main(argv: list[str] | None = None) -> int:
                 os.makedirs(directory, exist_ok=True)
                 targets = {formats[0]: out}
             for f, path in targets.items():
-                with open(path, "w", encoding="utf-8", newline="\n") as fh:
-                    fh.write(rendered[f]())
+                # render first: a failing renderer must not leave a 0-byte file
+                payload = rendered[f]()
+                try:
+                    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(payload)
+                except OSError as exc:
+                    raise Fail(f"cannot write {path}: {exc}", 3) from exc
                 if not args.quiet:
                     print(f"wrote {path}", file=sys.stderr)
 
         if not args.quiet:
             stats = circuit.stats()
+            n = stats["gates"]
             print(
-                f"{stats['gates']} gates, depth {stats['levels']}, "
+                f"{n} gate{'s' if n != 1 else ''}, depth {stats['levels']}, "
                 f"F = {circuit.simplified}",
                 file=sys.stderr,
             )
@@ -302,6 +311,15 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             print(f"invalid expression: {exc}", file=sys.stderr)
         return 2
+    except OSError as exc:
+        if not args.quiet:
+            print(f"error: cannot write output: {exc}", file=sys.stderr)
+        return 3
+    except Exception as exc:  # a traceback is never a useful answer here
+        if not args.quiet:
+            print(f"internal error: {exc!r}", file=sys.stderr)
+            print("this is a bug: please report the expression and options", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

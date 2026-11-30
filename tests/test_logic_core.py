@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import logic_core as core  # noqa: E402
 import svg_render  # noqa: E402
+import generate_circuit as cli  # noqa: E402
 import text_render  # noqa: E402
+import generate_circuit as cli  # noqa: E402
 import text_render  # noqa: E402
 
 EXPRESSIONS = [
@@ -239,6 +245,43 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(
                 len(circuit.gates), len([n for n in declared if n.startswith("G")]), text
             )
+
+
+class CliTests(unittest.TestCase):
+    """The command line is the whole user interface, so its contracts are tested."""
+
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(list(argv) + ["--quiet"])
+        return code, buf.getvalue()
+
+    def test_var_case_keeps_inputs(self):
+        code, out = self.run_cli(["a & b | ~c", "--var-case", "upper", "-f", "json"])
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["inputs"], ["A", "B", "C"])
+        self.assertEqual(report["stats"]["inputs"], 3)
+
+    def test_var_case_renders_svg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "upper.svg")
+            code, _ = self.run_cli(["a & b", "--var-case", "upper", "-o", path])
+            self.assertEqual(code, 0)
+            self.assertGreater(os.path.getsize(path), 500)
+
+    def test_unwritable_target_exits_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = os.path.join(tmp, "blocker")
+            with open(blocker, "w", encoding="utf-8") as fh:
+                fh.write("not a directory")
+            target = os.path.join(blocker, "deep", "x.svg")
+            code, _ = self.run_cli(["a & b", "-o", target])
+            self.assertEqual(code, 3)
+
+    def test_constraint_and_syntax_exit_codes(self):
+        self.assertEqual(self.run_cli(["a & b | c", "--gates", "NOR", "--max-gates", "1"])[0], 1)
+        self.assertEqual(self.run_cli(["a & | b", "-f", "text"])[0], 2)
 
 
 if __name__ == "__main__":
