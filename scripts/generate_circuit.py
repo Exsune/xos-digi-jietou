@@ -83,9 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--theme", default="light", choices=("light", "dark"), help="SVG colour theme")
     p.add_argument(
-        "--symbols", default="gb", choices=("gb", "ansi"),
+        "--symbols", default="gb", choices=("gb", "ansi", "ieee", "us"),
         help="gate symbol family: gb = GB/T 4728 (IEC) rectangles with &, >=1, =1, 1; "
-             "ansi = IEEE distinctive shapes (default: gb)",
+             "ansi = IEEE distinctive shapes, also accepted as ieee / us (default: gb)",
     )
     p.add_argument("--title", help="override the diagram title")
     p.add_argument("--show-nets", action="store_true", help="label internal nets in the SVG")
@@ -162,12 +162,21 @@ def resolve_form(form: str, gates: list[str]) -> str:
 
 
 def slugify(text: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-")
-    return (slug[:48] or "circuit").lower()
+    """A file stem that keeps the operators apart: a&b|c and a|b&c must differ."""
+    s = text.lower()
+    for sym, word in (
+        ("&&", "-and-"), ("||", "-or-"), ("&", "-and-"), ("|", "-or-"),
+        ("^", "-xor-"), ("~", "-not-"),
+    ):
+        s = s.replace(sym, word)
+    slug = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return (slug[:60] or "circuit")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.symbols in ("ieee", "us"):
+        args.symbols = "ansi"
 
     try:
         text = read_expression(args)
@@ -196,7 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         simplified = core.simplify(tree, args.simplify, form)
         if core.has_xor(simplified) and "XOR" not in gates:
             if args.simplify == "none":
-                raise Fail(
+                # a gate-set conflict, not a syntax error: exit code 1
+                raise core.ConstraintError(
                     "the expression uses XOR but the gate set has no XOR; "
                     "use --simplify basic or minimal to expand it"
                 )
@@ -285,7 +295,10 @@ def main(argv: list[str] | None = None) -> int:
                     with open(path, "w", encoding="utf-8", newline="\n") as fh:
                         fh.write(payload)
                 except OSError as exc:
-                    raise Fail(f"cannot write {path}: {exc}", 3) from exc
+                    raise Fail(
+                        f"cannot write {path}: {exc}; pass a writable directory or .svg path",
+                        3,
+                    ) from exc
                 if not args.quiet:
                     print(f"wrote {path}", file=sys.stderr)
 
@@ -313,7 +326,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except OSError as exc:
         if not args.quiet:
-            print(f"error: cannot write output: {exc}", file=sys.stderr)
+            print(
+                f"error: cannot write output ({exc}); pass a writable directory or .svg path",
+                file=sys.stderr,
+            )
         return 3
     except Exception as exc:  # a traceback is never a useful answer here
         if not args.quiet:

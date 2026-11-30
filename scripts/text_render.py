@@ -129,8 +129,16 @@ def render_json(circuit: Circuit) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
 
+MERMAID_RESERVED = {
+    "end", "graph", "flowchart", "subgraph", "style", "class", "classdef",
+    "click", "linkstyle", "direction", "subroutine", "call", "href",
+}
+
+
 def _id(name: str) -> str:
     safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name)
-    if not safe or safe[0].isdigit():
+    # mermaid keywords such as `end` or `graph` break the parser when used as a
+    # node id, and variable names are free to be any identifier
+    if not safe or safe[0].isdigit() or safe.lower() in MERMAID_RESERVED:
         safe = "n_" + safe
     return safe

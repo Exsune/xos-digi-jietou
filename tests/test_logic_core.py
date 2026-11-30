@@ -284,5 +284,21 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli(["a & | b", "-f", "text"])[0], 2)
 
 
+    def test_symbol_aliases(self):
+        for alias in ("ansi", "ieee", "us"):
+            code, _ = self.run_cli(["a & b", "--symbols", alias, "-f", "text"])
+            self.assertEqual(code, 0, alias)
+
+    def test_xor_without_xor_gate_is_a_constraint_error(self):
+        code, _ = self.run_cli(["a ^ b", "--gates", "AND,OR", "--simplify", "none", "-f", "text"])
+        self.assertEqual(code, 1)
+
+    def test_slug_separates_operators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in ("a&b|c", "a|b&c"):
+                self.assertEqual(self.run_cli([text, "-f", "json", "-o", tmp])[0], 0)
+            names = sorted(os.listdir(tmp))
+            self.assertEqual(len(names), 2, names)
+
 if __name__ == "__main__":
     unittest.main()

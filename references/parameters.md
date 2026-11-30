@@ -124,6 +124,11 @@ constraint error: two-level minimisation supports at most 12 variables, got 13
 
 不传 `-o` 时结果写到 stdout；多格式必须配 `-o DIR`，否则报错。
 
+写到目录时，文件名由表达式推导：运算符换成单词（`&`→`and`、`|`→`or`、
+`^`→`xor`、`~`→`not`），其余非字母数字压成 `-`，最长 60 字符，
+例如 `a & b | c` 写成 `a-and-b-or-c.svg`。同一个表达式重复出图会覆盖同名文件，
+不同表达式不会互相覆盖。用 `--title` 时优先用标题做文件名。
+
 ## 9. 退出码
 
 | 码 | 含义 | 典型原因 |

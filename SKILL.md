@@ -74,7 +74,8 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 ## 图的读法
 
 - **门符号**：`--symbols gb`（默认，国标/IEC）用矩形加限定符 `&`(与)、`≥1`(或)、
-  `=1`(异或)、`1`(非)，取反画成输出端小圆圈；`--symbols ansi` 用 IEEE 特征形状。
+  `=1`(异或)、`1`(非)，取反画成输出端小圆圈；`--symbols ansi` 用 IEEE 特征形状
+  （`ieee`、`us` 是同一选项的别名）。
 - **端子**：左侧输入、右侧输出都是实心方块，旁边是信号名，输出写 `F = ...`。
 - **连线**：正交走线，扇出汇合处有实心圆点；**两条线交叉时横向那条画半圆跨线弧**，
   跨线不加点，所以"有点=连接、有弧=不连接"。
@@ -91,7 +92,7 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 | `--max-gates` | 整数 | 不限 | 门数上限，超限报错 |
 | `--max-levels` | 整数 | 不限 | 逻辑级数（深度）上限 |
 | `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量显示大小写规范化 |
-| `--symbols` | `gb` / `ansi` | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
+| `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |
 | `-o/--out` | 文件或目录 | stdout | 输出位置 |
@@ -111,7 +112,7 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 | 现象 | 动作 |
 |---|---|
 | 退出码 1 `gate/level budget exceeded` | 照提示改 `--simplify minimal`，或放宽 `--max-gates` / `--max-levels`；仍不行就换门集合 |
-| 退出码 2 `syntax error at position N` | 按位置修表达式，或读 `references/expression-syntax.md`；同一调用别重试 |
+| 退出码 2 `invalid expression: position N: ...` | 按位置修表达式，或读 `references/expression-syntax.md`；同一调用别重试 |
 | 退出码 3 | 输出路径不可写：写到用户目录，别写进 skill 目录 |
 | 退出码 0 但图不对 | 用 `--check` 看 `simplified` 与 `gates`，再换 `--symbols` / `--simplify` 重出 |
 | `can't open file 'scripts/...'` | 没在 skill 目录下执行：`cd` 过去，或用绝对路径 |

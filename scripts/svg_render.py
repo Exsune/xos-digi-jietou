@@ -242,6 +242,35 @@ class Layout:
         self.levels[lvl] = sorted(current, key=lambda n: (key(n), current.index(n)))
 
     # -- coordinates --------------------------------------------------------
+    def _separate_pin_rows(self) -> None:
+        """Keep a gate pin off another signal's row.
+
+        When a pin lands on a foreign row, the wire coming from far above runs
+        along that row and merges with the other net's wire: one line with a
+        branch instead of two wires. Nudging the gate is enough to split them.
+        """
+        rows = [n.cy for n in self.nodes.values() if n.kind != "gate"]
+        for _ in range(6):
+            moved = False
+            for node in self.nodes.values():
+                if node.gate is None:
+                    continue
+                for i, pin in enumerate(node.gate.inputs):
+                    _, py = node.in_port(i)
+                    src = self.nodes.get(self.signal_node.get(pin.sig, ""))
+                    if src is None or abs(src.cy - py) <= 8:
+                        continue  # the wire is short: nothing to separate
+                    if not any(abs(row - py) < 5 for row in rows):
+                        continue
+                    node.y += 11.0
+                    moved = True
+                    break
+                if moved:
+                    break
+            if not moved:
+                break
+
+    # -- coordinates --------------------------------------------------------
     def place(self) -> None:
         in_w = max((self.nodes[n].w for n in self.levels[0]), default=0.0)
         self.x_of_level = {0: MARGIN}
@@ -293,6 +322,9 @@ class Layout:
                 node.x = self.x_of_level[lvl]
                 node.y = top + pos[nid] - low
                 lowest = max(lowest, node.y + node.h)
+
+        self._separate_pin_rows()
+        lowest = max((n.y + n.h for n in self.nodes.values()), default=top)
 
         # outputs sit at the exact height of the net that drives them
         for e in self.edges:
@@ -539,7 +571,7 @@ class Router:
     def _find_hops(self) -> None:
         verticals = [(i, s) for i, s in enumerate(self.segs) if s.kind == "v"]
         self.hops = {}
-        gap = HOP_R + 12  # never hop right next to a corner or a pin
+        gap = HOP_R + 6  # a hop may sit close to a corner, but not on one
         for idx, s in enumerate(self.segs):
             if s.kind != "h":
                 continue
