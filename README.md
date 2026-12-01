@@ -47,6 +47,13 @@ python scripts/generate_circuit.py "(a | b) & (c | d)" -f mermaid
 
 # 5. 只校验，不出图
 python scripts/generate_circuit.py "a & ~a | b" --check
+
+# 6. 全加器一次画两个输出，共享的门只出现一次
+python scripts/generate_circuit.py \
+    "sum = a ^ b ^ cin; carry = a & b | a & cin | b & cin" -o fa.svg
+
+# 7. 手上是真值表：Σm(1,3,5,7) over a,b,c
+python scripts/generate_circuit.py --minterms "1,3,5,7" --vars a,b,c -o y.svg
 ```
 
 不传 `-o` 时结果直接写到标准输出，不落盘。

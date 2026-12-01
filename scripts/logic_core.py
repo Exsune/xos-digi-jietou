@@ -746,6 +746,13 @@ class Circuit:
     gates_allowed: tuple[str, ...]
     input_inversion: bool
     warnings: list[str] = field(default_factory=list)
+    output_names: list[str] = field(default_factory=list)
+
+    def output_label(self, index: int) -> str:
+        """Name shown next to the terminal; falls back to the net name."""
+        if index < len(self.output_names):
+            return self.output_names[index]
+        return self.outputs[index].sig
 
     # -- derived statistics -------------------------------------------------
     @property
@@ -1000,43 +1007,83 @@ def build_circuit(
     ``variables`` fixes the input order (declaration order of the original
     expression); without it the order follows first appearance in *tree*.
     """
+    return build_multi(
+        [(out_name, tree)],
+        expression=expression,
+        gates_allowed=gates_allowed,
+        allow_input_inversion=allow_input_inversion,
+        allow_constants=allow_constants,
+        simplify_level=simplify_level,
+        form=form,
+        max_gates=max_gates,
+        max_levels=max_levels,
+        variables=variables,
+    )
+
+
+def build_multi(
+    items: Sequence[tuple[str, Node]],
+    *,
+    expression: str,
+    gates_allowed: Sequence[str],
+    allow_input_inversion: bool = True,
+    allow_constants: bool = True,
+    simplify_level: str = "basic",
+    form: str = "auto",
+    max_gates: int | None = None,
+    max_levels: int | None = None,
+    variables: Sequence[str] | None = None,
+) -> Circuit:
+    """Map several named functions onto one shared netlist.
+
+    A single :class:`_Mapper` is used for every output, so gates that serve
+    more than one function (``a & b`` feeding both a sum and a carry) are
+    emitted once instead of being duplicated per output.
+    """
+    if not items:
+        raise LogicError("no functions to build")
     allowed = [g for g in GATE_TYPES if g in set(gates_allowed)]
     if not allowed:
         raise LogicError("the gate set is empty; allow at least one gate type")
 
+    order: list[str] = []
+    for _, node in items:
+        for name in variables_of(node):
+            if name not in order:
+                order.append(name)
+    inputs = list(variables) if variables is not None else order
+
     mapper = _Mapper(
-        allowed, allow_input_inversion, allow_constants, reserved=variables_of(tree)
+        allowed, allow_input_inversion, allow_constants, reserved=order
     )
-    inputs = list(variables) if variables is not None else variables_of(tree)
 
-    sop_terms = _as_sop_terms(tree)
-    pos_sums = _as_pos_sums(tree)
-    has_and, has_or = "AND" in allowed, "OR" in allowed
+    pins = [_map_function(mapper, node, name) for name, node in items]
 
-    result_pin: Pin
-    if sop_terms is not None and has_and and has_or:
-        products = []
-        for term in sop_terms:
-            pins = [mapper.literal(n, neg) for n, neg in term]
-            products.append(mapper.fold(pins, mapper.and2))
-        result_pin = products[0] if len(products) == 1 else mapper.fold(products, mapper.or2)
-    elif sop_terms is not None and "NAND" in allowed and not has_and and not has_or:
-        result_pin = mapper.two_level_nand(sop_terms, out_name)
-    elif pos_sums is not None and "NOR" in allowed and not has_and and not has_or:
-        result_pin = mapper.two_level_nor(pos_sums, out_name)
-    else:
-        result_pin = _map_tree(mapper, tree)
+    # Rename the gate that drives an output, so the terminal reads `carry`
+    # instead of `n7`. Only when the net feeds nothing else: a shared net keeps
+    # its name and the terminal borrows the output name as a label.
+    consumed = {pin.sig for gate in mapper.gates for pin in gate.inputs}
+    renames: dict[str, str] = {}
+    for (name, _), pin in zip(items, pins):
+        current = renames.get(pin.sig, pin.sig)
+        if current in consumed or current in renames.values() or name in order:
+            continue
+        gate = next((g for g in mapper.gates if g.output == current), None)
+        if gate is None:
+            continue  # driven by an input or a constant
+        gate.output = name
+        renames[current] = name
 
-    # primary output
-    outputs = [result_pin]
-    if mapper.gates and mapper.gates[-1].output == result_pin.sig:
-        # the final net is produced by the last gate: rename it for readability
-        mapper.gates[-1].output = out_name
-        outputs = [Pin(out_name, result_pin.inv)]
+    outputs = [Pin(renames.get(pin.sig, pin.sig), pin.inv) for pin in pins]
+    names = [name for name, _ in items]
+    if len(items) == 1:
+        simplified = node_to_text(items[0][1])
+    else:  # several functions are only readable with their names attached
+        simplified = "; ".join(f"{name} = {node_to_text(node)}" for name, node in items)
 
     circuit = Circuit(
         expression=expression,
-        simplified=node_to_text(tree),
+        simplified=simplified,
         inputs=inputs,
         outputs=outputs,
         gates=mapper.gates,
@@ -1045,10 +1092,30 @@ def build_circuit(
         form=form,
         gates_allowed=tuple(allowed),
         input_inversion=allow_input_inversion,
+        output_names=names,
     )
 
     _check_limits(circuit, max_gates, max_levels)
     return circuit
+
+
+def _map_function(mapper: "_Mapper", tree: Node, out_name: str) -> Pin:
+    """One output: prefer a two-level shape when the gate set makes it natural."""
+    sop_terms = _as_sop_terms(tree)
+    pos_sums = _as_pos_sums(tree)
+    has_and, has_or = "AND" in mapper.allowed, "OR" in mapper.allowed
+
+    if sop_terms is not None and has_and and has_or:
+        products = []
+        for term in sop_terms:
+            terms = [mapper.literal(n, neg) for n, neg in term]
+            products.append(mapper.fold(terms, mapper.and2))
+        return products[0] if len(products) == 1 else mapper.fold(products, mapper.or2)
+    if sop_terms is not None and "NAND" in mapper.allowed and not has_and and not has_or:
+        return mapper.two_level_nand(sop_terms, out_name)
+    if pos_sums is not None and "NOR" in mapper.allowed and not has_and and not has_or:
+        return mapper.two_level_nor(pos_sums, out_name)
+    return _map_tree(mapper, tree)
 
 
 def _map_tree(mapper: _Mapper, node: Node) -> Pin:
@@ -1095,8 +1162,8 @@ def _eval_gate(gtype: str, values: Sequence[int]) -> int:
     raise LogicError(f"unknown gate type {gtype!r}")
 
 
-def simulate(circuit: Circuit, assignment: dict[str, int]) -> int:
-    """Evaluate the netlist for one input assignment."""
+def simulate_outputs(circuit: Circuit, assignment: dict[str, int]) -> list[int]:
+    """Evaluate every output of the netlist for one input assignment."""
     values: dict[str, int] = dict(circuit.constants)
     values.update(assignment)
     for g in circuit.gates:
@@ -1108,14 +1175,29 @@ def simulate(circuit: Circuit, assignment: dict[str, int]) -> int:
         values[g.output] = _eval_gate(g.type, pins)
     if not circuit.outputs:
         raise LogicError("the circuit has no output")
-    out = circuit.outputs[0]
-    value = values[out.sig]
-    return 1 - value if out.inv else value
+    result = []
+    for out in circuit.outputs:
+        if out.sig not in values:
+            raise LogicError(f"output net {out.sig!r} is never driven")
+        value = values[out.sig]
+        result.append(1 - value if out.inv else value)
+    return result
 
 
-def verify_circuit(circuit: Circuit, tree: Node) -> tuple[bool, str]:
-    """Exhaustively compare the netlist against the expression it came from."""
-    variables = variables_of(tree)
+def simulate(circuit: Circuit, assignment: dict[str, int]) -> int:
+    """Evaluate the first output for one input assignment."""
+    return simulate_outputs(circuit, assignment)[0]
+
+
+def verify_multi(circuit: Circuit, trees: Sequence[Node]) -> tuple[bool, str]:
+    """Exhaustively compare every output against the function it came from."""
+    variables = list(circuit.inputs)
+    for tree in trees:  # simplification may have dropped an input entirely
+        for name in variables_of(tree):
+            if name not in variables:
+                variables.append(name)
+    if len(trees) != len(circuit.outputs):
+        return False, f"{len(trees)} functions but {len(circuit.outputs)} outputs"
     if len(variables) > 16:
         return True, "skipped: more than 16 variables"
     for index in range(1 << len(variables)):
@@ -1123,12 +1205,22 @@ def verify_circuit(circuit: Circuit, tree: Node) -> tuple[bool, str]:
             name: (index >> (len(variables) - 1 - k)) & 1
             for k, name in enumerate(variables)
         }
-        expected = evaluate(tree, assignment)
-        actual = simulate(circuit, assignment)
-        if expected != actual:
-            bits = "".join(str(assignment[v]) for v in variables)
-            return False, f"mismatch for {','.join(variables)}={bits}: expected {expected}, got {actual}"
+        actual = simulate_outputs(circuit, assignment)
+        for slot, tree in enumerate(trees):
+            expected = evaluate(tree, assignment)
+            if expected != actual[slot]:
+                bits = "".join(str(assignment[v]) for v in variables)
+                label = circuit.output_label(slot)
+                return False, (
+                    f"mismatch for {','.join(variables)}={bits} at output "
+                    f"{label}: expected {expected}, got {actual[slot]}"
+                )
     return True, "all input combinations match"
+
+
+def verify_circuit(circuit: Circuit, tree: Node) -> tuple[bool, str]:
+    """Exhaustively compare the netlist against the expression it came from."""
+    return verify_multi(circuit, [tree])
 
 
 def _check_limits(circuit: Circuit, max_gates: int | None, max_levels: int | None) -> None:

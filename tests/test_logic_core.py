@@ -357,5 +357,80 @@ class WireColourTests(unittest.TestCase):
             self.assertEqual(len(values), len(set(values)), theme)
             self.assertEqual(len(values), svg_render.MAX_COLORED_NETS, theme)
 
+class InputModeTests(unittest.TestCase):
+    """Minterm input and multi-output: the two ways in besides a single expression."""
+
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(list(argv) + ["--quiet"])
+        return code, buf.getvalue()
+
+    def test_minterms_build_the_same_function(self):
+        code, out = self.run_cli(
+            ["--minterms", "1,3,5,7", "--vars", "a,b,c", "-f", "json"]
+        )
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["simplified"], "c")
+        self.assertEqual(report["expression"], "Σm(1,3,5,7) over a,b,c")
+
+    def test_minterms_accept_a_wrapped_list(self):
+        code, out = self.run_cli(["--minterms", "Σm(0,2,4,6)", "--vars", "x,y,z", "-f", "json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["simplified"], "~z")
+
+    def test_minterm_out_of_range(self):
+        self.assertEqual(self.run_cli(["--minterms", "8", "--vars", "a,b,c"])[0], 2)
+        self.assertEqual(self.run_cli(["--minterms", "x", "--vars", "a"])[0], 2)
+
+    def test_vars_needs_minterms_and_vice_versa(self):
+        self.assertEqual(self.run_cli(["--minterms", "1", "-f", "text"])[0], 2)
+        self.assertEqual(self.run_cli(["a & b", "--vars", "a,b"])[0], 2)
+
+    def test_full_adder_two_outputs(self):
+        circuit = core.build_multi(
+            [("sum", core.parse("a ^ b ^ cin")),
+             ("carry", core.parse("a & b | a & cin | b & cin"))],
+            expression="x",
+            gates_allowed=list(core.GATE_TYPES),
+        )
+        self.assertEqual(circuit.output_names, ["sum", "carry"])
+        self.assertEqual([p.sig for p in circuit.outputs], ["sum", "carry"])
+        ok, detail = core.verify_multi(
+            circuit, [core.parse("a ^ b ^ cin"),
+                      core.parse("a & b | a & cin | b & cin")]
+        )
+        self.assertTrue(ok, detail)
+
+    def test_shared_gate_is_emitted_once(self):
+        circuit = core.build_multi(
+            [("y1", core.parse("a & b | c")), ("y2", core.parse("a & b | d"))],
+            expression="x",
+            gates_allowed=["AND", "OR"],
+        )
+        self.assertEqual(sum(1 for g in circuit.gates if g.type == "AND"), 1)
+
+    def test_unnamed_parts_are_numbered(self):
+        pairs = cli.split_functions("a & b; c & d")
+        self.assertEqual([name for name, _ in pairs], ["y1", "y2"])
+        self.assertEqual(cli.split_functions("a & b"), [("y", "a & b")])
+
+    def test_output_may_not_reuse_an_input_name(self):
+        self.assertEqual(self.run_cli(["a = a & b"])[0], 2)
+
+    def test_duplicate_output_name_is_rejected(self):
+        self.assertEqual(self.run_cli(["y = a & b; y = c & d"])[0], 2)
+
+    def test_svg_draws_one_terminal_per_output(self):
+        circuit = core.build_multi(
+            [("y1", core.parse("a & b | c")), ("y2", core.parse("a & b | d"))],
+            expression="x",
+            gates_allowed=["AND", "OR"],
+        )
+        svg = svg_render.render_svg(circuit)
+        self.assertIn(">y1<", svg)
+        self.assertIn(">y2<", svg)
+
 if __name__ == "__main__":
     unittest.main()

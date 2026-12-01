@@ -46,6 +46,12 @@ python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
 python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR --symbols ansi -o sum.svg
 python scripts/generate_circuit.py "a&b|c&d" --gates NAND --simplify minimal -o nand.svg
 python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 stdout
+
+# 手上有真值表而不是表达式
+python scripts/generate_circuit.py --minterms "1,3,5,7" --vars a,b,c -o y.svg
+
+# 一个模块多个输出（共享的门只画一次）
+python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin | b & cin" -o fa.svg
 ```
 
 不给 `-o` 时结果打到标准输出，不落盘、不留临时文件。以上命令在 skill 目录下执行；
@@ -55,6 +61,8 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 
 1. **取表达式**。用户没给就追问一句，不要猜。允许 `& | ^ ~ ! ' + *` 和
    `AND OR NOT XOR` 关键字，运算符必须显式书写（`a'b` 要写成 `a' & b`）。
+   输入可以是三种形态：单条表达式；`名称 = 表达式; 名称 = 表达式`（多输出）；
+   `--minterms "1,3,5,7" --vars a,b,c`（真值表，`--vars` 从左到右是高位到低位）。
    🛑 STOP：表达式有歧义就停下来问——缺运算符的 `ab`、给的是真值表、变量名像
    英文单词——问清再动手，不要按自己的理解画。
 2. **确认三个会改变结果的参数**（其余用默认值即可）：
@@ -97,6 +105,8 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 | `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
 | `--wire-colors` | `off` / `net` | `off` | 按网络给线路上色，最多 6 个网络 |
+| `--minterms` | `"1,3,5,7"` / `"Σm(1,3,5,7)"` | — | 用最小项定义函数，配 `--vars` |
+| `--vars` | `a,b,c` | — | 最小项的变量表，最左为高位 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |
 | `-o/--out` | 文件或目录 | stdout | 输出位置 |
 | `--check` | flag | 关 | 只校验，输出 JSON 报告 |

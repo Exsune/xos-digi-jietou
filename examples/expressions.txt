@@ -37,3 +37,11 @@ a ^ b ^ cin                                     # --simplify minimal --gates AND
 # ---------------------------------------------------------------- 边界
 a                                               # 0 门，输出直连输入
 0                                               # 常量输出，图中用一个 0 常量框
+
+# ---- 多输出与最小项 ----
+sum = a ^ b ^ cin; carry = a & b | a & cin | b & cin   # 全加器两个输出，7 门（默认门集合）
+y1 = a & b | c; y2 = a & b | d                          # 共享 a&b：3 门而不是 4 门
+
+# 最小项输入（配 --vars，最左为高位）
+#   python scripts/generate_circuit.py --minterms "1,3,5,7" --vars a,b,c -o y.svg
+#   Σm(1,3,5,7) over a,b,c  ->  化简为 c

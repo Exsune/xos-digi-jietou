@@ -10,10 +10,20 @@ python scripts/generate_circuit.py "<expression>" [options]
 
 | 参数 | 说明 |
 |---|---|
-| `expression`（位置参数） | 直接给出表达式字符串 |
+| `expression`（位置参数） | 表达式字符串，或 `名称 = 表达式; 名称 = 表达式` 的多输出写法 |
 | `--expr-file PATH` | 从 UTF-8 文本文件读取（首尾空白会被去除，空文件报错） |
+| `--minterms LIST` | 用最小项定义函数，见 §11 |
+| `--vars A,B,C` | 最小项的变量表，最左为高位 |
 
-二者互斥；都不给时报 "no expression given"。
+位置参数与 `--expr-file` 互斥；`--minterms` 与这两者互斥；都不给时报 "no expression given"。
+
+三种输入形态：
+
+```bash
+"a & b | c"                                     # 单输出，输出名默认 y
+"sum = a ^ b ^ cin; carry = a & b | a & cin"    # 多输出，见 §12
+--minterms "1,3,5,7" --vars a,b,c               # 真值表，见 §11
+```
 
 ## 2. 门类型集合 `--gates`
 
@@ -159,3 +169,40 @@ constraint error: two-level minimisation supports at most 12 variables, got 13
 - **不是标准**：国标/IEC 不规定线路颜色，彩色只用于阅读，不要当作电气含义。
   黑白打印或归档请用默认的 `off`。
 - 只影响 `-f svg`。`text` / `mermaid` / `json` 不受影响（mermaid 无法稳定地按网络着色）。
+
+## 11. 最小项输入 `--minterms` / `--vars`
+
+手上是真值表而不是表达式时用这组参数：
+
+```bash
+python scripts/generate_circuit.py --minterms "1,3,5,7" --vars a,b,c -o y.svg
+python scripts/generate_circuit.py --minterms "Σm(0,2,4,6)" --vars x,y,z --check
+```
+
+- `--vars` 是变量表，**最左边是高位**：`--vars a,b,c` 里 `a` 是 bit2，`c` 是 bit0，
+  所以最小项 5（`101`）表示 `a=1, b=0, c=1`。
+- `--minterms` 接受 `1,3,5,7`、`1 3 5 7`、`Σm(1,3,5,7)`、`m(1,3,5,7)` 几种写法。
+  重复的最小项会被去掉，不做告警。
+- 非法输入都会以退出码 2 结束并指明位置：非整数、越界（≥ 2^n）、`--minterms` 缺
+  `--vars`、`--vars` 没有配 `--minterms`。
+- 空列表表示常 0，全集表示常 1，两者都会画成常量端子。
+- 走的是与表达式相同的化简链路，所以 `Σm(1,3,5,7)` 配 `a,b,c` 会直接化简成 `c`，
+  图上只出现真正用到的输入。
+
+## 12. 多输出 `名称 = 表达式; 名称 = 表达式`
+
+一个模块有多个输出时（全加器、译码器、ALU 片段），写成赋值列表：
+
+```bash
+python scripts/generate_circuit.py \\
+  "sum = a ^ b ^ cin; carry = a & b | a & cin | b & cin" -o fa.svg
+```
+
+- 分隔符是 `;`。每段 `名称 = 表达式`，名称必须是合法标识符、不能重复、
+  不能与输入变量同名（否则图上分不清端子）。
+- 不给名称的段按顺序叫 `y1`、`y2`；整条命令只有一个表达式时仍叫 `y`。
+- **共享逻辑只画一次**：两个输出用到同一个 `a & b` 时，画面上只有一个与门，
+  它的输出同时接到两处。
+- 输出端子的名字就是 `名称`；`--check` 的 `outputs` 字段会给出 `name` 与 `net`
+  （网络被改名时两者相同，共享网络时 `name` 是端子名、`net` 是实际网络）。
+- 每个输出仍然独立做穷举等价校验，失配信息会指明是哪个输出、哪组输入。

@@ -219,16 +219,20 @@ class Layout:
             self.nodes[f"gate:{g.gid}"] = LNode(f"gate:{g.gid}", "gate", lvl, w, h, gate=g)
             self.signal_node[g.output] = f"gate:{g.gid}"
 
-        for out in c.outputs:
+        single = len(c.outputs) == 1
+        prefix = "F = " if single else ""
+        out_ids = []
+        for i, out in enumerate(c.outputs):
+            name = c.output_label(i)
             if out.sig in c.constants:
-                label = f"F = {c.constants[out.sig]}"
+                label = f"{prefix}{c.constants[out.sig]}"
             else:
-                label = f"F = {'~' if out.inv else ''}{out.sig}"
-            nid = f"out:{out.sig}"
-            self.nodes[nid] = LNode(nid, "output", max_level + 1, _text_w(label, 17) + 26, 26.0,
-                                    label=label)
-
-        out_ids = [f"out:{o.sig}" for o in c.outputs]
+                label = f"{prefix}{'~' if out.inv else ''}{name}"
+            nid = f"out:{i}"
+            out_ids.append(nid)
+            self.nodes[nid] = LNode(
+                nid, "output", max_level + 1, _text_w(label, 17) + 26, 26.0, label=label
+            )
         n_levels = max_level + 2
         self.levels = [[] for _ in range(n_levels)]
         for nid, node in self.nodes.items():
@@ -414,6 +418,14 @@ class Layout:
             src = self.nodes[e.src]
             dst.y = src.out_port()[1] - dst.h / 2.0
 
+        # two outputs driven by the same net would land on top of each other
+        outs = sorted(
+            (n for n in self.nodes.values() if n.kind == "output"), key=lambda n: n.y
+        )
+        for prev, cur in zip(outs, outs[1:]):
+            if cur.y < prev.y + prev.h + 8.0:
+                cur.y = prev.y + prev.h + 8.0
+
         self.col_right = {
             lvl: max((self.nodes[n].right for n in col), default=self.x_of_level[lvl])
             for lvl, col in enumerate(self.levels)
@@ -450,6 +462,16 @@ class Router:
         self._gap_used: dict[int, int] = {}
 
     # -- helpers ------------------------------------------------------------
+    def _clear_between(self, x0: float, x1: float, y: float) -> bool:
+        """True when no gate body sits between x0 and x1 on row *y*."""
+        lo, hi = min(x0, x1), max(x0, x1)
+        for node in self.lay.nodes.values():
+            if node.gate is None:
+                continue
+            if node.right > lo and node.x < hi and node.y - 5 < y < node.y + node.h + 5:
+                return False
+        return True
+
     def _lane(self, channel: int, key: str) -> float:
         k = (channel, key)
         if k in self._lane_of:
@@ -567,7 +589,15 @@ class Router:
             )
         self._plan_lanes(plans)
         for p in plans:
-            if p["dlevel"] == p["slevel"] + 1:
+            # a net that skips a column but lands on the same row only needs a
+            # straight run: no corridor, no detour
+            if (
+                p["dlevel"] > p["slevel"] + 1
+                and abs(p["sy"] - p["dy"]) < 0.5
+                and self._clear_between(p["sx"], p["dx"], p["sy"])
+            ):
+                self._add_polyline(p["net"], [(p["sx"], p["sy"]), (p["dx"], p["dy"])])
+            elif p["dlevel"] == p["slevel"] + 1:
                 lane = self._lane(p["dlevel"], p["net"])
                 self._add_polyline(
                     p["net"],
@@ -858,8 +888,10 @@ def render_svg(
     left = min(xs) - MARGIN
     right = max(xs) + MARGIN
 
-    head_main = title or f"Logic circuit: {circuit.expression}"
-    head_sub = f"F = {circuit.simplified}"
+    multi = len(circuit.outputs) > 1
+    # with several outputs the equations are the subtitle, so the title stays generic
+    head_main = title or ("Logic circuit" if multi else f"Logic circuit: {circuit.expression}")
+    head_sub = circuit.simplified if multi else f"F = {circuit.simplified}"
     stats = circuit.stats()
     hist = " ".join(f"{k}x{v}" for k, v in stats["gate_types"].items()) or "no gates"
     gate_word = "gate" if stats["gates"] == 1 else "gates"

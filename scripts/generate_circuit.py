@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Sequence
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -90,6 +91,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--symbols", default="gb", choices=("gb", "ansi", "ieee", "us"),
         help="gate symbol family: gb = GB/T 4728 (IEC) rectangles with &, >=1, =1, 1; "
              "ansi = IEEE distinctive shapes, also accepted as ieee / us (default: gb)",
+    )
+    p.add_argument(
+        "--minterms", metavar="LIST",
+        help='build the function from minterms, e.g. "1,3,5,7" or "Σm(1,3,5,7)"; needs --vars',
+    )
+    p.add_argument(
+        "--vars", metavar="A,B,C",
+        help="variable names for --minterms, most significant bit first",
     )
     p.add_argument("--title", help="override the diagram title")
     p.add_argument("--show-nets", action="store_true", help="label internal nets in the SVG")
@@ -177,23 +186,128 @@ def slugify(text: str) -> str:
     return (slug[:60] or "circuit")
 
 
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def ordered_variables(functions: Sequence[tuple[str, "core.Node"]]) -> list[str]:
+    """Input order = first appearance reading the outputs top to bottom."""
+    order: list[str] = []
+    for _, tree in functions:
+        for name in core.variables_of(tree):
+            if name not in order:
+                order.append(name)
+    return order
+
+
+def split_functions(text: str) -> list[tuple[str, str]]:
+    """Split 'sum = a^b; carry = a&b' into named functions.
+
+    A plain expression stays a single output called ``y``; unnamed parts of a
+    multi-output list fall back to ``y1``, ``y2``… in order.
+    """
+    parts = [p.strip() for p in text.split(";") if p.strip()]
+    if not parts:
+        raise Fail("no expression given")
+    if len(parts) == 1 and "=" not in parts[0]:
+        return [("y", parts[0])]
+
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for i, part in enumerate(parts):
+        if "=" in part:
+            name, expr = (piece.strip() for piece in part.split("=", 1))
+        else:
+            name, expr = f"y{i + 1}", part
+        if not IDENT.match(name):
+            raise Fail(
+                f"output name {name!r} must start with a letter or _ and use "
+                "letters, digits, _"
+            )
+        if name in seen:
+            raise Fail(f"output name {name!r} appears twice")
+        if not expr:
+            raise Fail(f"output {name!r} has no expression")
+        seen.add(name)
+        out.append((name, expr))
+    return out
+
+
+def parse_vars(raw: str) -> list[str]:
+    names = [n for n in re.split(r"[,\s]+", raw.strip()) if n]
+    if not names:
+        raise Fail("--vars is empty")
+    for name in names:
+        if not IDENT.match(name):
+            raise Fail(f"variable {name!r} must start with a letter or _ and use letters, digits, _")
+    if len(set(names)) != len(names):
+        raise Fail("--vars repeats a name")
+    return names
+
+
+def parse_minterms(raw: str, nvars: int) -> list[int]:
+    text = raw.strip()
+    wrapped = re.fullmatch(r"(?:Σm|Σ|m|sum)?\s*\((.*)\)", text)
+    if wrapped:
+        text = wrapped.group(1)
+    parts = [p for p in re.split(r"[,;\s]+", text) if p]
+    if not parts:
+        raise Fail("--minterms is empty")
+    limit = 1 << nvars
+    out: list[int] = []
+    for part in parts:
+        if not part.isdigit():
+            raise Fail(f"minterm {part!r} is not a non-negative integer")
+        value = int(part)
+        if value >= limit:
+            raise Fail(
+                f"minterm {value} is out of range for {nvars} variable(s): 0..{limit - 1}"
+            )
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def read_functions(args) -> tuple[str, list[tuple[str, "core.Node"]]]:
+    """Turn the command line into a display text plus named expression trees."""
+    if args.minterms is not None:
+        if args.expression or args.expr_file:
+            raise Fail("give --minterms or an expression, not both")
+        if not args.vars:
+            raise Fail("--minterms needs --vars, e.g. --vars a,b,c")
+        variables = parse_vars(args.vars)
+        validate_variables(variables)
+        ones = parse_minterms(args.minterms, len(variables))
+        listed = ",".join(str(m) for m in ones)
+        text = f"Σm({listed}) over {','.join(variables)}"
+        return text, [("y", core.sop_from_minterms(ones, variables))]
+
+    if args.vars:
+        raise Fail("--vars is only used together with --minterms")
+    text = read_expression(args)
+    return text, [(name, core.parse(expr)) for name, expr in split_functions(text)]
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.symbols in ("ieee", "us"):
         args.symbols = "ansi"
 
     try:
-        text = read_expression(args)
-        validate_expression(text)
         gates = parse_gate_set(args.gates)
         if args.max_gates is not None and args.max_gates < 0:
             raise Fail("--max-gates must be >= 0")
         if args.max_levels is not None and args.max_levels < 0:
             raise Fail("--max-levels must be >= 0")
 
-        tree = core.parse(text)
-        names = core.variables_of(tree)
+        text, functions = read_functions(args)
+        validate_expression(text)
+        names = ordered_variables(functions)
         validate_variables(names)
+        for out_name, _ in functions:
+            if out_name in names:
+                raise Fail(
+                    f"output name {out_name!r} is also an input variable; pick another name"
+                )
 
         form = resolve_form(args.form, gates)
         warnings: list[str] = []
@@ -201,8 +315,8 @@ def main(argv: list[str] | None = None) -> int:
             warnings.append("--form is ignored with --simplify none")
         if args.var_case != "keep":
             fn = str.upper if args.var_case == "upper" else str.lower
-            renamed = core.rename_vars(tree, fn)
-            kept = core.variables_of(renamed)
+            renamed = [(name, core.rename_vars(tree, fn)) for name, tree in functions]
+            kept = ordered_variables(renamed)
             if len(kept) != len(names):
                 # a and A both become A: the circuit would implement a different
                 # function, and the self-check compares against the renamed tree
@@ -211,23 +325,31 @@ def main(argv: list[str] | None = None) -> int:
                     f"(got {len(names)} inputs, {len(kept)} after renaming); "
                     "use --var-case keep or rename the variables in the expression"
                 )
-            tree = renamed
+            functions = renamed
             # the renamed tree is what gets built, so the input order must come
             # from it: keeping the old names leaves circuit.inputs empty
             names = kept
 
-        simplified = core.simplify(tree, args.simplify, form)
-        if core.has_xor(simplified) and "XOR" not in gates:
-            if args.simplify == "none":
-                # a gate-set conflict, not a syntax error: exit code 1
-                raise core.ConstraintError(
-                    "the expression uses XOR but the gate set has no XOR; "
-                    "use --simplify basic or minimal to expand it"
-                )
-            simplified = core.simplify_basic(core.expand_xor(simplified))
-            warnings.append("XOR expanded into AND/OR/NOT because the gate set has no XOR")
+        simplified: list[tuple[str, core.Node]] = []
+        for out_name, tree in functions:
+            node = core.simplify(tree, args.simplify, form)
+            if core.has_xor(node) and "XOR" not in gates:
+                if args.simplify == "none":
+                    # a gate-set conflict, not a syntax error: exit code 1
+                    raise core.ConstraintError(
+                        "the expression uses XOR but the gate set has no XOR; "
+                        "use --simplify basic or minimal to expand it"
+                    )
+                node = core.simplify_basic(core.expand_xor(node))
+                if "XOR expanded into AND/OR/NOT because the gate set has no XOR" not in warnings:
+                    warnings.append("XOR expanded into AND/OR/NOT because the gate set has no XOR")
+            simplified.append((out_name, node))
 
-        circuit = core.build_circuit(
+        live = set()
+        for _, node in simplified:
+            live.update(core.variables_of(node))
+
+        circuit = core.build_multi(
             simplified,
             expression=text,
             gates_allowed=gates,
@@ -236,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             form=form,
             max_gates=args.max_gates,
             max_levels=args.max_levels,
-            variables=[v for v in names if v in set(core.variables_of(simplified))],
+            variables=[v for v in names if v in live],
         )
         circuit.warnings = warnings
         if any(len(g.inputs) > 2 for g in circuit.gates):
@@ -259,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
             for warning in circuit.warnings:
                 print(f"warning: {warning}", file=sys.stderr)
 
-        ok, detail = core.verify_circuit(circuit, tree)
+        ok, detail = core.verify_multi(circuit, [tree for _, tree in functions])
         if not ok:
             raise Fail(f"internal error: netlist does not implement the expression ({detail})", 3)
 

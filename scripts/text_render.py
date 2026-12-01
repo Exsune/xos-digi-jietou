@@ -50,8 +50,12 @@ def render_text(circuit: Circuit) -> str:
         lines.append("(no gates: the output is a primary input)")
 
     lines.append("")
-    for out in circuit.outputs:
-        lines.append(f"output     : {_pin(out)}")
+    for i, out in enumerate(circuit.outputs):
+        name = circuit.output_label(i)
+        if name != out.sig:
+            lines.append(f"output     : {_pin(out)}  ({name})")
+        else:
+            lines.append(f"output     : {_pin(out)}")
     if circuit.warnings:
         lines.append("")
         for w in circuit.warnings:
@@ -95,13 +99,19 @@ def render_mermaid(circuit: Circuit) -> str:
             lines.append(f"    {sig_node(pin.sig)} -->{label} {_nid('g', g.gid)}")
         if g.output not in out_nets:
             lines.append(f"    {_nid('g', g.gid)} --> {_nid('net', g.output)}")
-    for out in circuit.outputs:
+    for i, out in enumerate(circuit.outputs):
         label = '|"~"|' if out.inv else ""
         # the final net is driven by the last gate, which carries its name; the
         # arrow must start at the gate or the output node floats on its own
         start = _nid("g", producer[out.sig]) if out.sig in producer else _nid("in", out.sig)
-        name = str(circuit.constants[out.sig]) if out.sig in circuit.constants else out.sig
-        lines.append(f"    {start} -->{label} {_nid('out', out.sig)}([\"{name}\"])")
+        if out.sig in circuit.constants:
+            shown = str(circuit.constants[out.sig])
+        else:
+            shown = circuit.output_label(i)
+        # index the id when several outputs exist, so shared nets stay unique
+        key = f"o{i}" if len(circuit.outputs) > 1 else out.sig
+        node = _nid("out", key)
+        lines.append(f"    {start} -->{label} {node}([\"{shown}\"])")
     return "\n".join(lines) + "\n"
 
 
@@ -110,7 +120,14 @@ def render_json(circuit: Circuit) -> str:
         "expression": circuit.expression,
         "simplified": circuit.simplified,
         "inputs": circuit.inputs,
-        "outputs": [{"net": p.sig, "inverted": p.inv} for p in circuit.outputs],
+        "outputs": [
+            {
+                "name": circuit.output_label(i),
+                "net": p.sig,
+                "inverted": p.inv,
+            }
+            for i, p in enumerate(circuit.outputs)
+        ],
         "constants": circuit.constants,
         "gates": [
             {
