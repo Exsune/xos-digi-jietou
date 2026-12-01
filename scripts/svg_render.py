@@ -16,7 +16,7 @@ qualifiers (&, >=1, =1, 1); ``ansi`` draws the distinctive shapes.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from logic_core import Circuit, Gate
 
@@ -26,13 +26,20 @@ GATE_H = 62.0
 NOT_W = 46.0
 BUBBLE = 6.0
 V_SPACING = 108.0
-H_GAP = 150.0
+H_GAP = 150.0  # narrowest channel between two columns
+LANE_GAP = 26.0  # a channel grows so two lanes are never closer than this
+LANE_PAD_L = 36.0
+LANE_PAD_R = 30.0
+MIN_JOG = 18.0  # a shorter step reads as a drafting glitch, not a wire
 MARGIN = 46.0
 HEADER_H = 96.0
 WIRE_W = 2.0
 OUTLINE_W = 2.2
 HOP_R = 9.0
-LANE_STEP = 12.0
+# horizontal pull of the curved IEEE back edges, as a fraction of the body
+# width (the cubic control points in _gate_svg); the pins sit on those curves
+OR_BACK = 0.30
+XOR_BACK = 0.18
 
 FONT = "'Times New Roman', 'Nimbus Roman', 'Songti SC', SimSun, serif"
 MONO = "ui-monospace, 'SFMono-Regular', Consolas, 'Courier New', monospace"
@@ -113,6 +120,10 @@ class LNode:
     label: str = ""
     gate: Gate | None = None
     value: int = 0
+    lead: float = 0.0  # XOR/XNOR keep their inputs left of the extra back arc
+    pin_ys: list[float] = field(default_factory=list)  # top to bottom, once placed
+    pin_leads: list[float] = field(default_factory=list)  # how far each pin sits from x
+    pin_srcs: list[str] = field(default_factory=list)  # source node per pin, top to bottom
     x: float = 0.0
     y: float = 0.0
 
@@ -136,9 +147,12 @@ class LNode:
         if self.gate is None:
             return (self.x, self.cy)
         n = len(self.gate.inputs)
-        y = self.y + self.h * (index + 1) / (n + 1)
-        x = self.x - 10.0 if self.gate.type in ("XOR", "XNOR") else self.x
-        return (x, y)
+        if len(self.pin_ys) == n:
+            y = self.pin_ys[index]
+        else:
+            y = self.y + self.h * (index + 1) / (n + 1)
+        lead = self.pin_leads[index] if len(self.pin_leads) == n else self.lead
+        return (self.x - lead, y)
 
     def out_port(self) -> tuple[float, float]:
         return (self.right, self.cy)
@@ -180,8 +194,9 @@ def _fit(text: str, size: float, max_w: float) -> str:
 
 
 class Layout:
-    def __init__(self, circuit: Circuit) -> None:
+    def __init__(self, circuit: Circuit, symbols: str = "gb") -> None:
         self.c = circuit
+        self.symbols = "ansi" if str(symbols).lower() in ("ansi", "ieee", "us") else "gb"
         self.nodes: dict[str, LNode] = {}
         self.edges: list[Edge] = []
         self.levels: list[list[str]] = []
@@ -189,6 +204,8 @@ class Layout:
         self.signal_node: dict[str, str] = {}
         self.x_of_level: dict[int, float] = {}
         self.col_right: dict[int, float] = {}
+        self.lane_demand: dict[int, int] = {}
+        self._channel_nets: dict[int, set[str]] = {}
         self.top = 0.0
         self.bottom = 0.0
 
@@ -217,6 +234,8 @@ class Layout:
             h = GATE_H if fanin <= 3 else GATE_H + 16.0 * (fanin - 3)
             w = NOT_W if g.type == "NOT" else GATE_W + max(0, fanin - 4) * 14.0
             self.nodes[f"gate:{g.gid}"] = LNode(f"gate:{g.gid}", "gate", lvl, w, h, gate=g)
+            if self.symbols == "ansi" and g.type in ("XOR", "XNOR"):
+                self.nodes[f"gate:{g.gid}"].lead = 10.0
             self.signal_node[g.output] = f"gate:{g.gid}"
 
         single = len(c.outputs) == 1
@@ -254,6 +273,15 @@ class Layout:
             self.neighbours.setdefault(e.src, []).append(e.dst)
             self.neighbours.setdefault(e.dst, []).append(e.src)
 
+        # how many lanes each channel has to carry: a crowded channel is made
+        # wider instead of squeezing the wires together
+        for e in self.edges:
+            src, dst = self.nodes[e.src], self.nodes[e.dst]
+            channels = (dst.level,) if dst.level == src.level + 1 else (src.level + 1, dst.level)
+            for ch in channels:
+                self._channel_nets.setdefault(ch, set()).add(e.src)
+        self.lane_demand = {ch: len(nets) for ch, nets in self._channel_nets.items()}
+
     # -- ordering -----------------------------------------------------------
     def order(self) -> None:
         for _ in range(6):
@@ -274,94 +302,182 @@ class Layout:
         self.levels[lvl] = sorted(current, key=lambda n: (key(n), current.index(n)))
 
     # -- coordinates --------------------------------------------------------
-    def _separate_pin_rows(self) -> None:
-        """Keep a gate pin off another signal's row.
+    def _channel_gap(self, lvl: int) -> float:
+        """Width of the channel left of column *lvl*.
 
-        When a pin lands on a foreign row, the wire arriving from far above runs
-        along that row and merges with the other net's wire: one line with a
-        branch instead of two wires. Shift the gate to the nearest offset that
-        clears every row, and leave it alone if no offset helps.
+        A channel carries one vertical lane per net. Squeezing eight lanes into
+        150px makes the bundle read as a hatch, so the channel grows with the
+        number of lanes it has to hold. It never shrinks below the default.
         """
-        rows = [n.cy for n in self.nodes.values() if n.kind != "gate"]
-        column: dict[str, list] = {}
-        for col in self.levels:
-            for nid in col:
-                column[nid] = col
+        lanes = self.lane_demand.get(lvl, 0)
+        need = LANE_PAD_L + LANE_PAD_R + max(0, lanes - 1) * LANE_GAP
+        return max(H_GAP, need)
 
-        def pins(node, shift: float) -> list[float]:
-            n = len(node.gate.inputs)
-            return [node.y + shift + node.h * (i + 1) / (n + 1) for i in range(n)]
-
-        for node in list(self.nodes.values()):
-            if node.gate is None:
+    def _gate_room(self, node: LNode, y: float, pad: float = 8.0) -> bool:
+        """True when *node* can sit at *y* without touching a column mate."""
+        for nid in self.levels[node.level]:
+            mate = self.nodes[nid]
+            if mate is node:
                 continue
-            sources = [self.signal_node.get(pin.sig) for pin in node.gate.inputs]
-            own_rows = [self.nodes[s].cy for s in sources if s in self.nodes]
+            if y + node.h + pad > mate.y and y < mate.y + mate.h + pad:
+                return False
+        return True
 
-            def clearance(shift: float) -> float:
-                best = 99.0
-                for py in pins(node, shift):
-                    for row in rows:
-                        if any(abs(row - mine) < 0.5 for mine in own_rows):
-                            continue
-                        best = min(best, abs(row - py))
-                return best
-
-            mates = [self.nodes[n] for n in column.get(node.nid, []) if n != node.nid]
-
-            def fits(shift: float) -> bool:
-                top, bot = node.y + shift, node.y + shift + node.h
-                return all(bot <= m.y or top >= m.y + m.h for m in mates)
-
-            base = clearance(0.0)
-            if base >= 9.0:
-                continue
-            best = (base, 0.0)
-            for shift in (11.0, -11.0, 22.0, -22.0, 33.0, -33.0):
-                if not fits(shift):
-                    continue
-                cand = clearance(shift)
-                if cand > best[0]:
-                    best = (cand, shift)
-            node.y += best[1]
-
-    # -- coordinates --------------------------------------------------------
     def _separate_pin_rows(self) -> None:
-        """Keep a gate pin off another signal's row.
+        """Keep a gate pin off a foreign signal row.
 
-        When a pin lands on a foreign row, the wire coming from far above runs
-        along that row and merges with the other net's wire: one line with a
-        branch instead of two wires. Nudging the gate is enough to split them.
+        Two wires that share a row merge into one line with a branch, so a pin
+        that lands on another net's row is nudged away. The nudge is at least
+        MIN_JOG: a shorter step looks like a drafting slip rather than a wire
+        that changes row once, on purpose.
         """
-        rows = [n.cy for n in self.nodes.values() if n.kind != "gate"]
-        for _ in range(6):
+        rows = [n.cy for n in self.nodes.values()]
+        for _ in range(4):
             moved = False
             for node in self.nodes.values():
                 if node.gate is None:
                     continue
-                for i, pin in enumerate(node.gate.inputs):
+                own = [node.cy]
+                for i in range(len(node.gate.inputs)):
+                    src = self.pin_source(node, i)
+                    if src is not None:
+                        own.append(src.cy)
+                for i in range(len(node.gate.inputs)):
                     _, py = node.in_port(i)
-                    src = self.nodes.get(self.signal_node.get(pin.sig, ""))
-                    if src is None or abs(src.cy - py) <= 8:
-                        continue  # the wire is short: nothing to separate
-                    if not any(abs(row - py) < 8 for row in rows):
+                    src = self.pin_source(node, i)
+                    if src is None or abs(src.cy - py) <= MIN_JOG:
                         continue
-                    node.y += 11.0
-                    moved = True
+                    if not any(
+                        abs(row - py) < 6.0 and not any(abs(row - mine) < 0.5 for mine in own)
+                        for row in rows
+                    ):
+                        continue
+                    for shift in (MIN_JOG, -MIN_JOG, 2 * MIN_JOG, -2 * MIN_JOG):
+                        if self._gate_room(node, node.y + shift, 12.0):
+                            node.y += shift
+                            moved = True
+                            break
                     break
                 if moved:
                     break
             if not moved:
                 break
 
-    # -- coordinates --------------------------------------------------------
+    def order_pins(self) -> None:
+        """Number a gate's pins top to bottom in the order of their drivers.
+
+        AND, OR and XOR are commutative, so which pin a signal lands on is
+        free. Sorting the pins by driver row turns the fan-in of one gate into
+        a nested bundle: no wire has to cross another one to reach its pin.
+        """
+        by_dst: dict[str, list[Edge]] = {}
+        for e in self.edges:
+            by_dst.setdefault(e.dst, []).append(e)
+        for nid, edges in by_dst.items():
+            node = self.nodes[nid]
+            if node.gate is None:
+                continue
+            edges.sort(key=lambda e: (self.nodes[e.src].cy, e.index))
+            for i, e in enumerate(edges):
+                e.index = i
+            node.pin_srcs = [e.src for e in edges]
+
+    def _snap_gates(self) -> None:
+        """Move a gate a few pixels so that an input wire runs dead straight.
+
+        When a pin misses its driver's row by less than a visible step, the
+        cheapest repair is the gate, not the wire: the run becomes one straight
+        line and the other pins travel with it by the same few pixels.
+        """
+        for _ in range(4):
+            moved = False
+            for node in sorted(
+                (n for n in self.nodes.values() if n.gate is not None), key=lambda n: n.y
+            ):
+                offs = []
+                for i in range(len(node.gate.inputs)):
+                    src = self.pin_source(node, i)
+                    if src is None:
+                        offs = []
+                        break
+                    offs.append(src.cy - node.in_port(i)[1])
+                if not offs:
+                    continue
+                shift = min(offs, key=abs)
+                if not 0.5 <= abs(shift) <= MIN_JOG - 4:
+                    continue
+                if not self._gate_room(node, node.y + shift, 10.0):
+                    continue
+                node.y += shift
+                moved = True
+            if not moved:
+                break
+
+    def pin_source(self, node: LNode, index: int) -> LNode | None:
+        """The node that feeds visual pin *index* of *node*."""
+        if len(node.pin_srcs) == len(node.gate.inputs):
+            return self.nodes.get(node.pin_srcs[index])
+        return self.nodes.get(self.signal_node.get(node.gate.inputs[index].sig, ""))
+
+    def free_pins(self) -> None:
+        """Let a pin sit on its driver's row when the body has room.
+
+        Evenly spaced pins can land a few pixels off the row of the signal that
+        feeds them, and a wire that steps by four pixels reads as a mistake.
+        Inside the body a pin may move: a driver row that is within reach and
+        far enough from its neighbours is used as it is, and the wire stays
+        straight from the driver's output to the pin.
+        """
+        for node in self.nodes.values():
+            if node.gate is None:
+                continue
+            n = len(node.gate.inputs)
+            base = [node.y + node.h * (i + 1) / (n + 1) for i in range(n)]
+            rows = []
+            for i in range(n):
+                src = self.pin_source(node, i)
+                rows.append(src.cy if src is not None else base[i])
+            lo, hi = node.y + 5.0, node.y + node.h - 5.0
+            cand = [rows[i] if abs(rows[i] - base[i]) <= MIN_JOG - 2 else base[i] for i in range(n)]
+            ok = all(lo <= y <= hi for y in cand)
+            ok = ok and all(b - a >= 9.0 for a, b in zip(cand, cand[1:]))
+            node.pin_ys = cand if ok else list(base)
+            node.pin_leads = self._pin_leads(node, node.pin_ys)
+
+    def _pin_leads(self, node: LNode, ys: list[float]) -> list[float]:
+        """How far each pin sits from the left edge of the body.
+
+        A rectangular symbol has its pins on the edge. The curved IEEE bodies
+        do not: their back edge is concave, so a lead that stops at ``x`` would
+        end in mid air inside the notch. The cubic control points give the
+        curve's offset at any height, and the lead follows it.
+        """
+        kind = node.gate.type if node.gate else ""
+        if self.symbols != "ansi":
+            return [node.lead] * len(ys)
+        w = node.body_w
+        leads = []
+        for y in ys:
+            u = min(1.0, max(0.0, (y - node.y) / node.h))
+            if kind in ("OR", "NOR"):
+                leads.append(-3.0 * OR_BACK * u * (1.0 - u) * w)
+            elif kind in ("XOR", "XNOR"):
+                leads.append(10.0 - 3.0 * XOR_BACK * u * (1.0 - u) * w)
+            else:
+                leads.append(node.lead)
+        return leads
+
     def place(self) -> None:
-        in_w = max((self.nodes[n].w for n in self.levels[0]), default=0.0)
+        widths = {
+            lvl: max((self.nodes[n].w for n in col), default=0.0)
+            for lvl, col in enumerate(self.levels)
+        }
         self.x_of_level = {0: MARGIN}
-        x = MARGIN + in_w + H_GAP
+        x = MARGIN + widths[0]
         for lvl in range(1, len(self.levels)):
+            x += self._channel_gap(lvl)
             self.x_of_level[lvl] = x
-            x += GATE_W + 2 * BUBBLE + H_GAP
+            x += widths[lvl]
         self.x_of_level[len(self.levels)] = x
 
         pos: dict[str, float] = {}
@@ -407,7 +523,14 @@ class Layout:
                 node.y = top + pos[nid] - low
                 lowest = max(lowest, node.y + node.h)
 
+        # pins are numbered before and after the row separation: the nudge
+        # moves whole gates, so the order has to be taken again before the
+        # passes that align individual pins
+        self.order_pins()
         self._separate_pin_rows()
+        self.order_pins()
+        self._snap_gates()
+        self.free_pins()
         lowest = max((n.y + n.h for n in self.nodes.values()), default=top)
 
         # outputs sit at the exact height of the net that drives them
@@ -480,7 +603,7 @@ class Router:
         right = self.lay.x_of_level.get(channel, left + H_GAP)
         idx = self._lane_idx.get(channel, 0)
         self._lane_idx[channel] = idx + 1
-        x = min(left + 30.0 + idx * LANE_STEP, right - 24.0)
+        x = min(left + LANE_PAD_L + idx * LANE_GAP, right - LANE_PAD_R)
         self._lane_of[k] = x
         return x
 
@@ -512,26 +635,22 @@ class Router:
         near, far = min(sy, dy), max(sy, dy)
         best = None
         for lo, hi in spans:
-            if hi - lo < 16.0:
+            if hi - lo < 2 * MIN_JOG:
                 continue
             key = (round(lo), round(hi))
             used = self._gap_used.get(key, 0)
             if used >= 3:
                 continue
             if hi >= near and lo <= far:  # strip overlaps the span we must cross
-                y = min(max((near + far) / 2.0, lo + 8.0), hi - 8.0)
+                y = min(max((near + far) / 2.0, lo + MIN_JOG), hi - MIN_JOG)
             elif hi < near:  # strip is above the two pins: hug its lower edge
-                y = hi - 8.0
+                y = hi - MIN_JOG
             else:  # strip is below: hug its upper edge
-                y = lo + 8.0
-            y = min(y + used * 14.0, hi - 8.0)
-            # a jog shorter than this reads as a glitch: push it further out
-            if abs(y - dy) < 22.0:
-                for alt in (dy - 26.0, dy + 26.0):
-                    if lo + 7.0 <= alt <= hi - 7.0:
-                        y = alt
-                        break
-            score = abs(sy - y) + abs(y - dy)
+                y = lo + MIN_JOG
+            y = min(y + used * (MIN_JOG + 2.0), hi - MIN_JOG)
+            # a step shorter than MIN_JOG reads as a glitch, not as a route
+            runt = min(abs(y - sy), abs(y - dy)) < MIN_JOG
+            score = abs(sy - y) + abs(y - dy) + (400.0 if runt else 0.0)
             if best is None or score < best[0]:
                 best = (score, key, y)
         if best is None:
@@ -589,66 +708,71 @@ class Router:
             )
         self._plan_lanes(plans)
         for p in plans:
-            # a net that skips a column but lands on the same row only needs a
-            # straight run: no corridor, no detour
-            if (
-                p["dlevel"] > p["slevel"] + 1
-                and abs(p["sy"] - p["dy"]) < 0.5
-                and self._clear_between(p["sx"], p["dx"], p["sy"])
-            ):
-                self._add_polyline(p["net"], [(p["sx"], p["sy"]), (p["dx"], p["dy"])])
-            elif p["dlevel"] == p["slevel"] + 1:
-                lane = self._lane(p["dlevel"], p["net"])
-                self._add_polyline(
-                    p["net"],
-                    [(p["sx"], p["sy"]), (lane, p["sy"]), (lane, p["dy"]), (p["dx"], p["dy"])],
-                )
-            else:
-                ls = self._lane(p["slevel"] + 1, p["net"])
-                ld = self._lane(p["dlevel"], p["net"])
-                py = self._corridor(p["sy"], p["dy"], ls, ld)
-                self._add_polyline(
-                    p["net"],
-                    [(p["sx"], p["sy"]), (ls, p["sy"]), (ls, py),
-                     (ld, py), (ld, p["dy"]), (p["dx"], p["dy"])],
-                )
+            sx, sy, dx, dy = p["sx"], p["sy"], p["dx"], p["dy"]
+            drop = abs(sy - dy)
+            # a net that stays on its row and has a clear run needs nothing
+            # but one straight line
+            if drop < 0.5 and self._clear_between(sx, dx, sy):
+                self._add_polyline(p["net"], [(sx, sy), (dx, dy)])
+                continue
+            ld = self._lane(p["dlevel"], p["net"])
+            if p["dlevel"] == p["slevel"] + 1:
+                self._add_polyline(p["net"], [(sx, sy), (ld, sy), (ld, dy), (dx, dy)])
+                continue
+            ls = self._lane(p["slevel"] + 1, p["net"])
+            # One step beats a staircase: a wire that skips a column still only
+            # has to change row once, as long as the run at its own row and the
+            # run at the pin row are both clear of gate bodies.
+            if self._clear_between(sx, ld, sy):
+                self._add_polyline(p["net"], [(sx, sy), (ld, sy), (ld, dy), (dx, dy)])
+                continue
+            if self._clear_between(ls, dx, dy):
+                self._add_polyline(p["net"], [(sx, sy), (ls, sy), (ls, dy), (dx, dy)])
+                continue
+            py = self._corridor(sy, dy, ls, ld)
+            self._add_polyline(
+                p["net"],
+                [(sx, sy), (ls, sy), (ls, py), (ld, py), (ld, dy), (dx, dy)],
+            )
 
         self._split_and_dedupe()
         self._find_hops()
         self._find_dots()
 
     def _plan_lanes(self, plans: list[dict]) -> None:
-        """Give every net a lane per channel, ordered by destination height.
+        """One lane per net per channel, ordered by the row the net enters on.
 
-        Nets that feed the upper gates get the lanes closest to the inputs, so
-        their stubs stop before they reach the buses of lower nets.
+        A bundle that leaves a column in row order and is sorted by the row it
+        arrives on stays nested, so the fan-in of a gate never crosses itself.
+        That is what keeps the area right in front of a gate readable.
         """
-        usage: dict[int, dict[str, list[float]]] = {}
+        usage: dict[int, dict[str, float]] = {}
         for p in plans:
-            chans = (
-                {p["dlevel"]}
-                if p["dlevel"] == p["slevel"] + 1
-                else {p["slevel"] + 1, p["dlevel"]}
-            )
-            for ch in chans:
-                usage.setdefault(ch, {}).setdefault(p["net"], []).append(p["sy"])
+            if p["dlevel"] == p["slevel"] + 1:
+                self._note(usage, p["dlevel"], p["net"], p["dy"])
+            else:
+                self._note(usage, p["slevel"] + 1, p["net"], p["sy"])
+                self._note(usage, p["dlevel"], p["net"], p["dy"])
         for ch, nets in usage.items():
-            # lane order follows the source rows: a stub then runs to its own
-            # lane without having to cross the buses of the nets above it
-            ordered = sorted(nets, key=lambda n: min(nets[n]))
+            ordered = sorted(nets, key=lambda net: (nets[net], net))
             left = self.lay.col_right.get(max(ch - 1, 0), self.lay.x_of_level[ch])
             right = self.lay.x_of_level.get(ch, left + H_GAP)
-            # spread the lanes over the whole channel instead of bunching them
-            # right after the source column
-            span_lo, span_hi = left + 34.0, right - 26.0
+            hi = right - LANE_PAD_R
+            lo = max(left + LANE_PAD_L, hi - max(0, len(ordered) - 1) * LANE_GAP)
             n = len(ordered)
             for i, net in enumerate(ordered):
-                if n == 1:
-                    x = span_lo
-                else:
-                    x = span_lo + (span_hi - span_lo) * i / (n - 1)
-                self._lane_of[(ch, net)] = x
+                # The topmost pin takes the lane nearest the gate. The run along
+                # a pin row is then short, and two nets that enter the channel
+                # in row order leave it in row order: a fan-in never crosses.
+                span = hi - lo
+                self._lane_of[(ch, net)] = hi - (i * span / (n - 1) if n > 1 else 0.0)
             self._lane_idx[ch] = n
+
+    @staticmethod
+    def _note(usage: dict[int, dict[str, float]], ch: int, net: str, y: float) -> None:
+        """Remember where *net* enters channel *ch*; keep the topmost row."""
+        known = usage.setdefault(ch, {}).get(net)
+        usage[ch][net] = y if known is None else min(known, y)
 
     def _split_and_dedupe(self) -> None:
         by_net: dict[str, list[Seg]] = {}
@@ -659,10 +783,9 @@ class Router:
             xs = {s.c for s in segs if s.kind == "v"}
             ys = {s.c for s in segs if s.kind == "h"}
             for s in segs:
-                if s.kind == "h":
-                    cuts = ys | xs
-                else:
-                    cuts = xs | ys
+                # cut at right angles only: cutting a segment at its own
+                # coordinate splits it into two collinear stubs for nothing
+                cuts = xs if s.kind == "h" else ys
                 points = sorted({p for p in cuts if s.a + 0.05 < p < s.b - 0.05})
                 prev = s.a
                 for p in points + [s.b]:
@@ -678,19 +801,44 @@ class Router:
             unique.append(s)
         self.segs = unique
 
+    def _vertical_runs(self) -> list[tuple[str, float, float, float]]:
+        """Merge the vertical pieces of one net into continuous runs.
+
+        Segments are cut wherever another wire joins, so a run that is straight
+        from end to end may still arrive here as three pieces. Hops have to be
+        measured against the run, not against the piece: otherwise a crossing
+        ten pixels from an artificial cut looks as if it were next to a corner.
+        """
+        spans: dict[tuple[str, float], list[tuple[float, float]]] = {}
+        for s in self.segs:
+            if s.kind == "v":
+                spans.setdefault((s.net, round(s.c, 2)), []).append((s.a, s.b))
+        runs: list[tuple[str, float, float, float]] = []
+        for (net, x), parts in spans.items():
+            parts.sort()
+            lo, hi = parts[0]
+            for a, b in parts[1:]:
+                if a <= hi + 0.01:
+                    hi = max(hi, b)
+                else:
+                    runs.append((net, x, lo, hi))
+                    lo, hi = a, b
+            runs.append((net, x, lo, hi))
+        return runs
+
     def _find_hops(self) -> None:
-        verticals = [(i, s) for i, s in enumerate(self.segs) if s.kind == "v"]
+        runs = self._vertical_runs()
         self.hops = {}
         gap = HOP_R + 3  # a hop may sit close to a corner, but not on one
         for idx, s in enumerate(self.segs):
             if s.kind != "h":
                 continue
             xs = []
-            for _, v in verticals:
-                if v.net == s.net:
+            for net, x, lo, hi in runs:
+                if net == s.net:
                     continue
-                if s.a + gap < v.c < s.b - gap and v.a + 5 < s.c < v.b - 5:
-                    xs.append(v.c)
+                if s.a + gap < x < s.b - gap and lo + 5 < s.c < hi - 5:
+                    xs.append(x)
             xs.sort()
             keep: list[float] = []
             for x in xs:
@@ -827,14 +975,14 @@ def _gate_svg(node: LNode, pal: dict, symbols: str) -> list[str]:
             f"{x + body_w * 0.70:.1f},{y + h * 0.18:.1f} {x + body_w:.1f},{y + h * 0.5:.1f} "
             f"C{x + body_w * 0.70:.1f},{y + h * 0.82:.1f} "
             f"{x + body_w * 0.42:.1f},{y + h * 0.95:.1f} {x:.1f},{y + h:.1f} "
-            f"C{x + body_w * 0.30:.1f},{y + h * 0.66:.1f} "
-            f"{x + body_w * 0.30:.1f},{y + h * 0.34:.1f} {x:.1f},{y:.1f} Z"
+            f"C{x + body_w * OR_BACK:.1f},{y + h * 0.66:.1f} "
+            f"{x + body_w * OR_BACK:.1f},{y + h * 0.34:.1f} {x:.1f},{y:.1f} Z"
         )
         if g.type in ("XOR", "XNOR"):
             d += (
                 f" M{x - 10:.1f},{y:.1f} "
-                f"C{x + body_w * 0.18 - 10:.1f},{y + h * 0.32:.1f} "
-                f"{x + body_w * 0.18 - 10:.1f},{y + h * 0.68:.1f} {x - 10:.1f},{y + h:.1f}"
+                f"C{x + body_w * XOR_BACK - 10:.1f},{y + h * 0.32:.1f} "
+                f"{x + body_w * XOR_BACK - 10:.1f},{y + h * 0.68:.1f} {x - 10:.1f},{y + h:.1f}"
             )
     els.append(f'<path d="{d}" {stroke} stroke-linejoin="round"/>')
     if g.type in ("NAND", "NOR", "XNOR"):
@@ -869,7 +1017,7 @@ def render_svg(
     colours = net_colours(circuit, theme) if str(wire_colors).lower() == "net" else None
     symbols = "ansi" if str(symbols).lower() in ("ansi", "ieee", "us") else "gb"
 
-    lay = Layout(circuit)
+    lay = Layout(circuit, symbols)
     lay.build()
     lay.order()
     lay.place()

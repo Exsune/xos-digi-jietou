@@ -17,8 +17,6 @@ import logic_core as core  # noqa: E402
 import svg_render  # noqa: E402
 import generate_circuit as cli  # noqa: E402
 import text_render  # noqa: E402
-import generate_circuit as cli  # noqa: E402
-import text_render  # noqa: E402
 
 EXPRESSIONS = [
     "a",
@@ -214,6 +212,116 @@ class RenderTests(unittest.TestCase):
                     seen[p] = seen.get(p, 0) + 1
             loose = [p for p, n in seen.items() if n == 1 and p not in ports]
             self.assertEqual(loose, [], f"{text!r} / {gates}: dangling {loose}")
+
+    @staticmethod
+    def routed(text, gates=None, symbols="gb"):
+        tree = core.simplify(core.parse(text), "basic")
+        circuit = core.build_circuit(
+            tree, expression=text, gates_allowed=gates or list(core.GATE_TYPES)
+        )
+        lay = svg_render.Layout(circuit, symbols)
+        lay.build()
+        lay.order()
+        lay.place()
+        router = svg_render.Router(lay)
+        router.route()
+        return lay, router
+
+    def test_no_wire_runs_through_a_gate(self):
+        """A gate body is opaque: a wire may touch it, never cross it."""
+        for text in ("a&b|c&d|e&f", "a&b&c&d|e&f|g&(h^i)", "(a|b)&(c|d)&(e|f)"):
+            for symbols in ("gb", "ansi"):
+                lay, router = self.routed(text, symbols=symbols)
+                inset = 18.0 if symbols == "ansi" else 1.0
+                for s in router.segs:
+                    for node in lay.nodes.values():
+                        if node.gate is None or s.net == node.nid:
+                            continue
+                        if s.kind == "v":
+                            hit = (
+                                node.x + inset < s.c < node.right - inset
+                                and s.b > node.y + 2
+                                and s.a < node.y + node.h - 2
+                            )
+                        else:
+                            hit = (
+                                node.y + 1 < s.c < node.y + node.h - 1
+                                and s.b > node.x + inset + 2
+                                and s.a < node.right - inset - 2
+                            )
+                        self.assertFalse(hit, f"{text} {symbols}: {s.net} crosses {node.nid}")
+
+    def test_two_nets_never_share_a_row(self):
+        """Collinear runs of different nets read as one wire with a branch."""
+        for text in ("a&b|c&d|e&f", "a&b&c|d&e&f|g&h", "~(a&b)|(c^d)"):
+            _, router = self.routed(text)
+            rows = [s for s in router.segs if s.kind == "h"]
+            for i, a in enumerate(rows):
+                for b in rows[i + 1:]:
+                    if a.net == b.net or abs(a.c - b.c) > 0.6:
+                        continue
+                    overlap = min(a.b, b.b) - max(a.a, b.a)
+                    self.assertLessEqual(overlap, 2.0, f"{text}: {a.net} and {b.net} merge")
+
+    def test_every_crossing_has_a_hop(self):
+        """A crossing without a hop is a false connection; a hop without a
+        crossing is noise. Crossings right at a corner cannot carry an arc."""
+        for text in ("a&b|c&d|e&f", "a&b&c&d|e&f|g&(h^i)", "(a^b)&(c|d)|e&f"):
+            _, router = self.routed(text)
+            runs = router._vertical_runs()
+            crossings = 0
+            for idx, s in enumerate(router.segs):
+                if s.kind != "h":
+                    continue
+                for net, x, lo, hi in runs:
+                    if net == s.net or not (s.a + 2 < x < s.b - 2):
+                        continue
+                    if lo + 2 < s.c < hi - 2:
+                        crossings += 1
+                        if s.a + svg_render.HOP_R + 3 < x < s.b - svg_render.HOP_R - 3:
+                            self.assertTrue(
+                                any(abs(x - hx) < 0.5 for hx in router.hops.get(idx, [])),
+                                f"{text}: unhopped crossing at {x:.0f},{s.c:.0f}",
+                            )
+            hopped = sum(len(v) for v in router.hops.values())
+            self.assertLessEqual(hopped, crossings, f"{text}: {hopped} hops, {crossings} crossings")
+
+    def test_pins_stay_inside_the_body(self):
+        for text in ("a&b&c&d&e", "(a^b)&(c|d)", "a&b|c&d|e&f"):
+            lay, _ = self.routed(text)
+            for node in lay.nodes.values():
+                if node.gate is None:
+                    continue
+                for i in range(len(node.gate.inputs)):
+                    _, py = node.in_port(i)
+                    self.assertGreaterEqual(py, node.y - 0.01, f"{text} {node.nid}")
+                    self.assertLessEqual(py, node.y + node.h + 0.01, f"{text} {node.nid}")
+
+    def test_fan_in_is_ordered_by_driver_row(self):
+        """Pins are numbered top to bottom in the order of their drivers, so a
+        gate's fan-in is nested instead of crossed."""
+        for text in ("a&b&c&d|e&f|g&(h^i)", "(a|b)&(c|d)", "a^b^c^d"):
+            lay, _ = self.routed(text)
+            for node in lay.nodes.values():
+                if node.gate is None:
+                    continue
+                rows = [lay.pin_source(node, i).cy for i in range(len(node.gate.inputs))]
+                self.assertEqual(rows, sorted(rows), f"{text} {node.nid}: {rows}")
+
+    def test_a_crowded_channel_grows(self):
+        """Eight lanes in a 150px channel would merge into a hatch."""
+        busy = svg_render.Layout(
+            core.build_circuit(
+                core.simplify(core.parse("a&b&c&d|e&f|g&(h^i)"), "basic"),
+                expression="busy", gates_allowed=list(core.GATE_TYPES),
+            )
+        )
+        busy.build()
+        self.assertGreater(busy.lane_demand[1], svg_render.H_GAP // svg_render.LANE_GAP)
+        busy.order()
+        busy.place()
+        gap = busy.x_of_level[1] - busy.col_right[0]
+        self.assertGreater(gap, svg_render.H_GAP)
 
     def test_text_and_mermaid(self):
         circuit = core.build_circuit(
