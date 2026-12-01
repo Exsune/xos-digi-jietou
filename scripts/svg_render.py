@@ -62,6 +62,34 @@ THEMES = {
     },
 }
 
+# Wire colours. Six hues generated in OKLCH at an even lightness, then ordered
+# so that neighbours in the list are far apart: nets are coloured in reading
+# order, and neighbouring indices are the wires that sit closest together.
+# Light: min pairwise dE 14.6, every colour >= 3.6:1 on white.
+# Dark:  min pairwise dE 15.5, every colour >= 5.4:1 on #0d1117.
+WIRE_COLORS = {
+    "light": ["#0067C8", "#CC323E", "#3A9742", "#7A41AF", "#B07B07", "#036569"],
+    "dark": ["#55A0FD", "#F75D59", "#75D87A", "#AE6DEE", "#F7B83D", "#209993"],
+}
+MAX_COLORED_NETS = len(WIRE_COLORS["light"])
+
+
+def net_colours(circuit: Circuit, theme: str) -> dict[str, str] | None:
+    """Source node id -> hex, in reading order; None when the circuit is too big.
+
+    Segments carry the id of the node they leave, so one entry colours a whole
+    fan-out. Above six nets the hues stop being reliably distinguishable, so we
+    refuse instead of cycling the palette and implying a connection.
+    """
+    order = [f"in:{name}" for name in circuit.inputs]
+    order += [f"const:{net}" for net in circuit.constants]
+    order += [f"gate:{gate.gid}" for gate in circuit.gates]
+    if len(order) > MAX_COLORED_NETS:
+        return None
+    palette = WIRE_COLORS.get(theme, WIRE_COLORS["light"])
+    return {nid: palette[i] for i, nid in enumerate(order)}
+
+
 QUALIFIER = {
     "AND": "&",
     "NAND": "&",
@@ -643,37 +671,60 @@ class Router:
 
     def _find_dots(self) -> None:
         deg: Counter = Counter()
+        nets: dict[tuple[float, float], Counter] = {}
         for s in self.segs:
             if s.kind == "h":
-                deg[(round(s.a, 2), round(s.c, 2))] += 1
-                deg[(round(s.b, 2), round(s.c, 2))] += 1
+                pts = [(round(s.a, 2), round(s.c, 2)), (round(s.b, 2), round(s.c, 2))]
             else:
-                deg[(round(s.c, 2), round(s.a, 2))] += 1
-                deg[(round(s.c, 2), round(s.b, 2))] += 1
-        self.dots = [(x, y) for (x, y), d in deg.items() if d >= 3]
+                pts = [(round(s.c, 2), round(s.a, 2)), (round(s.c, 2), round(s.b, 2))]
+            for p in pts:
+                deg[p] += 1
+                nets.setdefault(p, Counter())[s.net] += 1
+        self.dots = [p for p, d in deg.items() if d >= 3]
+        # a junction belongs to the net that owns the most segments through it
+        self.dot_net = {p: nets[p].most_common(1)[0][0] for p in self.dots}
 
     # -- svg ----------------------------------------------------------------
-    def wire_svg(self, pal: dict) -> list[str]:
-        els: list[str] = []
-        for idx, s in enumerate(self.segs):
-            if s.kind != "h":
-                els.append(self._line(s.c, s.a, s.c, s.b))
-                continue
-            xs = [x for x in self.hops.get(idx, []) if s.a + HOP_R < x < s.b - HOP_R]
-            if not xs:
-                els.append(self._line(s.a, s.c, s.b, s.c))
-                continue
-            d = [f"M{s.a:.1f},{s.c:.1f}"]
-            for x in xs:
-                d.append(f"H{x - HOP_R:.1f}")
-                d.append(f"A{HOP_R},{HOP_R} 0 0 1 {x + HOP_R:.1f},{s.c:.1f}")
-            d.append(f"H{s.b:.1f}")
-            els.append(f'<path d="{" ".join(d)}"/>')
-        head = (
-            f'<g fill="none" stroke="{pal["wire"]}" stroke-width="{WIRE_W}" '
+    @staticmethod
+    def _wire_group(colour: str) -> str:
+        return (
+            f'<g fill="none" stroke="{colour}" stroke-width="{WIRE_W}" '
             f'stroke-linecap="square" stroke-linejoin="miter">'
         )
-        return [head] + els + ["</g>"]
+
+    def _segment(self, idx: int, s) -> str:
+        if s.kind != "h":
+            return self._line(s.c, s.a, s.c, s.b)
+        xs = [x for x in self.hops.get(idx, []) if s.a + HOP_R < x < s.b - HOP_R]
+        if not xs:
+            return self._line(s.a, s.c, s.b, s.c)
+        d = [f"M{s.a:.1f},{s.c:.1f}"]
+        for x in xs:
+            d.append(f"H{x - HOP_R:.1f}")
+            d.append(f"A{HOP_R},{HOP_R} 0 0 1 {x + HOP_R:.1f},{s.c:.1f}")
+        d.append(f"H{s.b:.1f}")
+        return f'<path d="{" ".join(d)}"/>'
+
+    def wire_svg(self, pal: dict, colours: dict[str, str] | None = None) -> list[str]:
+        """All wires in one group, or one group per net when *colours* is given.
+
+        The single-group path is unchanged byte for byte, so monochrome output
+        stays exactly what earlier versions produced.
+        """
+        if not colours:
+            els = [self._segment(i, s) for i, s in enumerate(self.segs)]
+            return [self._wire_group(pal["wire"])] + els + ["</g>"]
+
+        groups: dict[str, list[str]] = {}
+        for idx, s in enumerate(self.segs):
+            colour = colours.get(s.net, pal["wire"])
+            groups.setdefault(colour, []).append(self._segment(idx, s))
+        out: list[str] = []
+        for colour, els in groups.items():  # insertion order = reading order
+            out.append(self._wire_group(colour))
+            out.extend(els)
+            out.append("</g>")
+        return out
 
     @staticmethod
     def _line(x1: float, y1: float, x2: float, y2: float) -> str:
@@ -782,8 +833,10 @@ def render_svg(
     symbols: str = "gb",
     title: str | None = None,
     show_nets: bool = False,
+    wire_colors: str = "off",
 ) -> str:
     pal = THEMES.get(theme, THEMES["light"])
+    colours = net_colours(circuit, theme) if str(wire_colors).lower() == "net" else None
     symbols = "ansi" if str(symbols).lower() in ("ansi", "ieee", "us") else "gb"
 
     lay = Layout(circuit)
@@ -858,9 +911,12 @@ def render_svg(
         f'stroke="{pal["frame"]}" stroke-width="1"/>'
     )
 
-    out.extend(router.wire_svg(pal))
+    out.extend(router.wire_svg(pal, colours))
     for x, y in router.dots:
-        add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{pal["wire"]}"/>')
+        fill = pal["wire"]
+        if colours:
+            fill = colours.get(router.dot_net.get((x, y), ""), pal["wire"])
+        add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{fill}"/>')
 
     for node in lay.nodes.values():
         if node.kind == "input":

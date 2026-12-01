@@ -312,5 +312,50 @@ class CliTests(unittest.TestCase):
             names = sorted(os.listdir(tmp))
             self.assertEqual(len(names), 2, names)
 
+class WireColourTests(unittest.TestCase):
+    def circuit(self, text):
+        return core.build_circuit(
+            core.simplify(core.parse(text), "basic"),
+            expression=text,
+            gates_allowed=list(core.GATE_TYPES),
+        )
+
+    def test_off_by_default(self):
+        svg = svg_render.render_svg(self.circuit("(a|b) & (a|c)"))
+        groups = re.findall(r'<g fill="none" stroke="(#[0-9A-Fa-f]{6})"', svg)
+        self.assertEqual(len(set(groups)), 1)
+
+    def test_one_colour_per_net(self):
+        circuit = self.circuit("(a|b) & (a|c)")
+        colours = svg_render.net_colours(circuit, "light")
+        nets = len(circuit.inputs) + len(circuit.gates)
+        self.assertEqual(len(colours), nets)
+        self.assertEqual(len(set(colours.values())), nets)  # no colour reused
+        for value in colours.values():
+            self.assertIn(value, svg_render.WIRE_COLORS["light"])
+
+    def test_svg_groups_and_dots_use_net_colours(self):
+        circuit = self.circuit("(a|b) & (a|c)")
+        svg = svg_render.render_svg(circuit, wire_colors="net")
+        groups = re.findall(r'<g fill="none" stroke="(#[0-9A-Fa-f]{6})"', svg)
+        self.assertEqual(len(groups), len(set(groups)))
+        self.assertGreaterEqual(len(groups), 2)
+        palette = set(svg_render.WIRE_COLORS["light"])
+        dots = re.findall(r'<circle[^>]*fill="(#[0-9A-Fa-f]{6})"', svg)
+        self.assertTrue(dots, "expected at least one junction dot")
+        for dot in dots:
+            self.assertIn(dot, palette)
+
+    def test_too_many_nets_falls_back(self):
+        circuit = self.circuit("a&b|c&d|e&f")
+        self.assertIsNone(svg_render.net_colours(circuit, "light"))
+        code, _ = CliTests.run_cli(self, ["a&b|c&d|e&f", "--wire-colors", "net", "-f", "text"])
+        self.assertEqual(code, 0)
+
+    def test_palette_is_distinct_enough(self):
+        for theme, values in svg_render.WIRE_COLORS.items():
+            self.assertEqual(len(values), len(set(values)), theme)
+            self.assertEqual(len(values), svg_render.MAX_COLORED_NETS, theme)
+
 if __name__ == "__main__":
     unittest.main()

@@ -83,6 +83,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--theme", default="light", choices=("light", "dark"), help="SVG colour theme")
     p.add_argument(
+        "--wire-colors", default="off", choices=("off", "net"),
+        help="colour wires by net (up to 6 nets) or keep them monochrome (default: off)",
+    )
+    p.add_argument(
         "--symbols", default="gb", choices=("gb", "ansi", "ieee", "us"),
         help="gate symbol family: gb = GB/T 4728 (IEC) rectangles with &, >=1, =1, 1; "
              "ansi = IEEE distinctive shapes, also accepted as ieee / us (default: gb)",
@@ -240,6 +244,21 @@ def main(argv: list[str] | None = None) -> int:
                 "some gates have more than two inputs (multi-input gate symbol)"
             )
 
+        wire_colors = args.wire_colors
+        if wire_colors == "net":
+            nets = len(circuit.inputs) + len(circuit.constants) + len(circuit.gates)
+            if nets > svg_render.MAX_COLORED_NETS:
+                wire_colors = "off"
+                circuit.warnings.append(
+                    f"--wire-colors net handles at most "
+                    f"{svg_render.MAX_COLORED_NETS} nets, this circuit has {nets}; "
+                    "drawn monochrome (use --show-nets to label the wires instead)"
+                )
+
+        if not args.quiet:
+            for warning in circuit.warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+
         ok, detail = core.verify_circuit(circuit, tree)
         if not ok:
             raise Fail(f"internal error: netlist does not implement the expression ({detail})", 3)
@@ -255,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                 "simplify": args.simplify,
                 "form": form,
                 "symbols": args.symbols,
+                "wire_colors": wire_colors,
                 "warnings": circuit.warnings,
             }
             print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -271,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         rendered = {
             "svg": lambda: svg_render.render_svg(
                 circuit, theme=args.theme, symbols=args.symbols,
-                title=args.title, show_nets=args.show_nets
+                title=args.title, show_nets=args.show_nets,
+                wire_colors=wire_colors,
             ),
             "text": lambda: text_render.render_text(circuit),
             "mermaid": lambda: text_render.render_mermaid(circuit),

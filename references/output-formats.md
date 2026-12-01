@@ -15,6 +15,9 @@
 - 底部脚注：门的扇入说明、符号体系，或第一条告警。
 - 尺寸由内容决定，`width`/`height` 与 `viewBox` 一致，可无损缩放。
 
+`--wire-colors net` 时每条网络一个颜色（≤6 个网络），跨线弧与汇合点跟随所属网络；
+默认 `off` 是单色。详见 [`parameters.md`](parameters.md) §10。
+
 配色由 `--theme` 控制，只用内联属性，不依赖 CSS：
 
 | 元素 | light（纸面） | dark |

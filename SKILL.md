@@ -80,6 +80,8 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 - **连线**：正交走线，扇出汇合处有实心圆点；**两条线交叉时横向那条画半圆跨线弧**，
   跨线不加点，所以"有点=连接、有弧=不连接"。
 - **避让**：需要跨列的连线走门行之间的空档，不会从门体后面穿过（因此不会有"线断掉"的错觉）。
+- **彩色**：`--wire-colors net` 时按网络着色——一个输入或一个门的整条扇出同色，跨线弧和
+  汇合点也跟着所属网络变色。超过 6 个网络会退回单色并告警，不会循环用色骗人。
 
 ## 参数速查
 
@@ -94,6 +96,7 @@ python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 s
 | `--var-case` | `keep` / `upper` / `lower` | `keep` | 变量显示大小写规范化 |
 | `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
+| `--wire-colors` | `off` / `net` | `off` | 按网络给线路上色，最多 6 个网络 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |
 | `-o/--out` | 文件或目录 | stdout | 输出位置 |
 | `--check` | flag | 关 | 只校验，输出 JSON 报告 |
