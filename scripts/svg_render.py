@@ -244,12 +244,15 @@ class Layout:
         out_ids = []
         for i, out in enumerate(c.outputs):
             name = c.output_label(i)
-            # "F = ..." only for the unnamed default; a chosen name speaks for itself
-            prefix = "F = " if single and name == "y" else ""
+            # the unnamed single output is just F: "y" is an internal net name,
+            # and a bubble already marks an inverted output
+            unnamed = single and name == "y"
             if out.sig in c.constants:
-                label = f"{prefix}{c.constants[out.sig]}"
+                label = f"F = {c.constants[out.sig]}" if unnamed else str(c.constants[out.sig])
+            elif unnamed:
+                label = "F"
             else:
-                label = f"{prefix}{'~' if out.inv else ''}{name}"
+                label = name
             nid = f"out:{i}"
             out_ids.append(nid)
             self.nodes[nid] = LNode(

@@ -154,7 +154,10 @@ def build_maps(circuit: core.Circuit) -> list[KMap]:
     maps: list[KMap] = []
     for out_index in range(len(circuit.outputs)):
         km = KMap(
-            label=circuit.output_label(out_index),
+            # the same reading as the terminal: one unnamed output is F
+            label=("F" if len(circuit.outputs) == 1
+                   and circuit.output_label(out_index) == "y"
+                   else circuit.output_label(out_index)),
             variables=variables,
             values=[row[out_index] for row in simulated],
             groups=[],
