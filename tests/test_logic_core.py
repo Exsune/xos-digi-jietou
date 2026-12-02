@@ -441,6 +441,19 @@ class KMapTests(unittest.TestCase):
         self.assertEqual(left | right, set(range(32)))
         self.assertFalse(left & right)
 
+    def test_values_are_plain_text(self):
+        """Every viewer has to show the 0s and 1s.
+
+        A white outline plus paint-order="stroke" looked right in a browser and
+        erased the digit in viewers that paint strokes after fills (Word, some
+        system previews): the cell came out blank. Values are plain text now,
+        drawn last so a loop cannot cross them either.
+        """
+        svg = svg_render.render_svg(self.circuit("a&b|c&d"))
+        self.assertNotIn("paint-order", svg)
+        for tag in re.findall(r'<text[^>]*font-size="17"[^>]*>', svg):
+            self.assertNotIn("stroke", tag)
+
     def test_one_map_per_output(self):
         items = [("s", core.parse("a ^ b ^ cin")), ("cout", core.parse("a & b | cin & (a ^ b)"))]
         circuit = core.build_multi(

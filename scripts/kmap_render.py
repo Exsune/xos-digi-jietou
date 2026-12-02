@@ -293,6 +293,10 @@ def _pane(
     # cell numbers go under the loops: a loop that disappears behind a digit
     # would read as two separate groups, while a covered digit only loses a hint
     indices: list[str] = []
+    # the 0/1 values are the point of the map, so they are drawn last of all,
+    # over whatever loop happens to pass there. No halo: a white outline would
+    # erase the digit in any renderer that paints strokes over fills.
+    values: list[str] = []
 
     for r in range(km.rows):
         for c in range(km.cols):
@@ -307,10 +311,9 @@ def _pane(
                 f'<text x="{cx + 5:.1f}" y="{cy + 11:.1f}" font-size="8.5" '
                 f'fill="{pal["muted"]}">{m}</text>'
             )
-            els.append(
+            values.append(
                 f'<text x="{cx + CELL / 2:.1f}" y="{cy + CELL / 2 + 6.5:.1f}" font-size="17" '
-                f'text-anchor="middle" fill="{pal["ink"]}" stroke="{pal["bg"]}" '
-                f'stroke-width="4" paint-order="stroke">{value}</text>'
+                f'text-anchor="middle" fill="{pal["ink"]}">{value}</text>'
             )
 
     # axis codes and names
@@ -354,6 +357,7 @@ def _pane(
 
     els.extend(indices)
     if not show_groups:
+        els.extend(values)
         return
     for i, group in enumerate(km.groups):
         cells = [km.coord_of[m] for m in group.cells if km.coord_of[m][0] == pane]
@@ -369,6 +373,7 @@ def _pane(
                 w = len(col_run) * CELL - 2 * INSET
                 h = len(row_run) * CELL - 2 * INSET
                 els.append(_round_rect(x0, y0, w, h, colour))
+    els.extend(values)
 
 
 def _map_block(
