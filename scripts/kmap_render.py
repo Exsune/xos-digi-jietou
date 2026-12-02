@@ -290,6 +290,9 @@ def _pane(
 ) -> None:
     gx, gy = x + GUTTER_W, y + GUTTER_H
     n = len(km.variables)
+    # cell numbers go under the loops: a loop that disappears behind a digit
+    # would read as two separate groups, while a covered digit only loses a hint
+    indices: list[str] = []
 
     for r in range(km.rows):
         for c in range(km.cols):
@@ -300,13 +303,14 @@ def _pane(
                 f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{CELL:.1f}" height="{CELL:.1f}" '
                 f'fill="{pal["bg"]}" stroke="{pal.get("grid", pal["frame"])}" stroke-width="1"/>'
             )
-            els.append(
+            indices.append(
                 f'<text x="{cx + 5:.1f}" y="{cy + 11:.1f}" font-size="8.5" '
                 f'fill="{pal["muted"]}">{m}</text>'
             )
             els.append(
                 f'<text x="{cx + CELL / 2:.1f}" y="{cy + CELL / 2 + 6.5:.1f}" font-size="17" '
-                f'text-anchor="middle" fill="{pal["ink"]}">{value}</text>'
+                f'text-anchor="middle" fill="{pal["ink"]}" stroke="{pal["bg"]}" '
+                f'stroke-width="4" paint-order="stroke">{value}</text>'
             )
 
     # axis codes and names
@@ -348,6 +352,7 @@ def _pane(
             f'text-anchor="middle" fill="{pal["muted"]}">{esc_text(text)}</text>'
         )
 
+    els.extend(indices)
     if not show_groups:
         return
     for i, group in enumerate(km.groups):
