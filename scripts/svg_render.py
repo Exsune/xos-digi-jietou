@@ -54,6 +54,7 @@ THEMES = {
         "gate_stroke": "#111111",
         "accent": "#111111",
         "frame": "#dcdcdc",
+        "grid": "#d0d0d0",
         "term": "#111111",
     },
     "dark": {
@@ -65,6 +66,7 @@ THEMES = {
         "gate_stroke": "#e6edf3",
         "accent": "#79c0ff",
         "frame": "#21262d",
+        "grid": "#30363d",
         "term": "#c9d1d9",
     },
 }
@@ -166,22 +168,22 @@ class Edge:
     inv: bool
 
 
-def _text_w(text: str, size: float) -> float:
+def text_width(text: str, size: float) -> float:
     wide = sum(1 for ch in text if ch in "MWQmw@\u2265")
     return (len(text) + wide * 0.28) * size * 0.54
 
 
-def _esc(text: str) -> str:
+def esc_text(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _fit(text: str, size: float, max_w: float) -> str:
-    if _text_w(text, size) <= max_w:
+    if text_width(text, size) <= max_w:
         return text
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _text_w(text[:mid] + "\u2026", size) <= max_w:
+        if text_width(text[:mid] + "\u2026", size) <= max_w:
             lo = mid
         else:
             hi = mid - 1
@@ -212,7 +214,7 @@ class Layout:
     # -- nodes / edges ------------------------------------------------------
     def build(self) -> None:
         c = self.c
-        in_w = max([30.0] + [_text_w(n, 17) + 26 for n in c.inputs])
+        in_w = max([30.0] + [text_width(n, 17) + 26 for n in c.inputs])
         for name in c.inputs:
             nid = f"in:{name}"
             self.nodes[nid] = LNode(nid, "input", 0, in_w, 24.0, label=name)
@@ -250,7 +252,7 @@ class Layout:
             nid = f"out:{i}"
             out_ids.append(nid)
             self.nodes[nid] = LNode(
-                nid, "output", max_level + 1, _text_w(label, 17) + 26, 26.0, label=label
+                nid, "output", max_level + 1, text_width(label, 17) + 26, 26.0, label=label
             )
         n_levels = max_level + 2
         self.levels = [[] for _ in range(n_levels)]
@@ -933,7 +935,7 @@ def _gate_svg(node: LNode, pal: dict, symbols: str) -> list[str]:
         size = 26.0 if label in ("&", "=1") else 23.0
         els.append(
             f'<text x="{x + body_w / 2:.1f}" y="{node.cy + size * 0.36:.1f}" '
-            f'font-size="{size}" text-anchor="middle" fill="{pal["ink"]}">{_esc(label)}</text>'
+            f'font-size="{size}" text-anchor="middle" fill="{pal["ink"]}">{esc_text(label)}</text>'
         )
         if node.bubbled:
             els.append(
@@ -994,7 +996,7 @@ def _gate_svg(node: LNode, pal: dict, symbols: str) -> list[str]:
     els.append(
         f'<text x="{x + body_w / 2 - 2:.1f}" y="{node.cy + 4.5:.1f}" font-size="12" '
         f'font-weight="600" text-anchor="middle" fill="{pal["ink"]}" '
-        f'letter-spacing="0.3">{_esc(g.type)}</text>'
+        f'letter-spacing="0.3">{esc_text(g.type)}</text>'
     )
     return els
 
@@ -1002,6 +1004,21 @@ def _gate_svg(node: LNode, pal: dict, symbols: str) -> list[str]:
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
+
+
+def _kmap_wanted(circuit: Circuit, mode: str) -> bool:
+    """Whether to append a Karnaugh map.
+
+    ``auto`` keeps it on while the grid is still small enough to read at a
+    glance (up to four variables); beyond that the map has to be asked for.
+    """
+    mode = str(mode).lower()
+    if mode in ("off", "no", "false", "0"):
+        return False
+    n = len(circuit.inputs)
+    if n < 1:
+        return False
+    return n <= 4 if mode in ("auto", "", "none") else True
 
 
 def render_svg(
@@ -1012,6 +1029,7 @@ def render_svg(
     title: str | None = None,
     show_nets: bool = False,
     wire_colors: str = "off",
+    kmap: str = "auto",
 ) -> str:
     pal = THEMES.get(theme, THEMES["light"])
     colours = net_colours(circuit, theme) if str(wire_colors).lower() == "net" else None
@@ -1054,13 +1072,31 @@ def render_svg(
     head_h = 88.0
     head_top = min(ys) - 34.0 - head_h
     top = head_top - 18.0
-    bottom = max(ys) + MARGIN + 30
+    body_bottom = max(ys) + MARGIN
     title_x = max(MARGIN, left)
 
-    width = max(right - left, _text_w(head_main, 20) + 2 * MARGIN,
-                _text_w(head_meta, 12) + 2 * MARGIN)
+    # the map is drawn below the schematic, inside the same picture, so one file
+    # still shows everything: gates on top, cells under them
+    panel: list[str] = []
+    panel_w = panel_h = 0.0
+    if _kmap_wanted(circuit, kmap):
+        from kmap_render import render_panel  # local: it imports this module back
+
+        panel_w, panel_h, panel = render_panel(
+            circuit,
+            theme=theme,
+            x=title_x,
+            y=body_bottom + 46.0,
+            max_width=max(right - left, 620.0),
+        )
+    bottom = body_bottom + (46.0 + panel_h + 34.0 if panel else 30.0)
+
+    width = max(right - left, text_width(head_main, 20) + 2 * MARGIN,
+                text_width(head_meta, 12) + 2 * MARGIN)
     head_sub = _fit(head_sub, 16, width - 2 * MARGIN)
-    width = max(width, _text_w(head_sub, 16) + 2 * MARGIN)
+    width = max(width, text_width(head_sub, 16) + 2 * MARGIN)
+    if panel:
+        width = max(width, panel_w + (title_x - left) + MARGIN)
     height = bottom - top
 
     out: list[str] = []
@@ -1075,15 +1111,15 @@ def render_svg(
     )
     add(
         f'<text x="{title_x:.1f}" y="{head_top + 30:.1f}" font-size="20" font-weight="600" '
-        f'fill="{pal["ink"]}">{_esc(head_main)}</text>'
+        f'fill="{pal["ink"]}">{esc_text(head_main)}</text>'
     )
     add(
         f'<text x="{title_x:.1f}" y="{head_top + 58:.1f}" font-size="16" '
-        f'font-style="italic" fill="{pal["ink"]}">{_esc(head_sub)}</text>'
+        f'font-style="italic" fill="{pal["ink"]}">{esc_text(head_sub)}</text>'
     )
     add(
         f'<text x="{title_x:.1f}" y="{head_top + 78:.1f}" font-size="11.5" '
-        f'fill="{pal["muted"]}">{_esc(head_meta)}</text>'
+        f'fill="{pal["muted"]}">{esc_text(head_meta)}</text>'
     )
     add(
         f'<line x1="{title_x:.1f}" y1="{head_top + head_h - 4:.1f}" '
@@ -1107,7 +1143,7 @@ def render_svg(
             )
             add(
                 f'<text x="{tip - 14:.1f}" y="{node.cy + 6:.1f}" font-size="17" '
-                f'text-anchor="end" fill="{pal["ink"]}">{_esc(node.label)}</text>'
+                f'text-anchor="end" fill="{pal["ink"]}">{esc_text(node.label)}</text>'
             )
         elif node.kind == "const":
             add(
@@ -1126,7 +1162,7 @@ def render_svg(
             )
             add(
                 f'<text x="{node.x + 14:.1f}" y="{node.cy + 6:.1f}" font-size="17" '
-                f'fill="{pal["ink"]}">{_esc(node.label)}</text>'
+                f'fill="{pal["ink"]}">{esc_text(node.label)}</text>'
             )
         else:
             out.extend(_gate_svg(node, pal, symbols))
@@ -1141,6 +1177,14 @@ def render_svg(
             f'fill="{pal["bg"]}" stroke="{pal["gate_stroke"]}" stroke-width="{OUTLINE_W}"/>'
         )
 
+    if panel:
+        add(
+            f'<line x1="{title_x:.1f}" y1="{body_bottom + 14:.1f}" '
+            f'x2="{left + width - MARGIN:.1f}" y2="{body_bottom + 14:.1f}" '
+            f'stroke="{pal["frame"]}" stroke-width="1"/>'
+        )
+        out.extend(panel)
+
     if show_nets and circuit.gates:
         for g in circuit.gates:
             node = lay.nodes.get(f"gate:{g.gid}")
@@ -1148,7 +1192,7 @@ def render_svg(
                 continue
             add(
                 f'<text x="{node.right + 8:.1f}" y="{node.cy - 9:.1f}" font-size="11" '
-                f'fill="{pal["muted"]}">{_esc(g.output)}</text>'
+                f'fill="{pal["muted"]}">{esc_text(g.output)}</text>'
             )
 
     if circuit.warnings:
@@ -1161,7 +1205,7 @@ def render_svg(
         foot = f"{symbols.upper()} symbols; all gates are 2-input except NOT"
     add(
         f'<text x="{title_x:.1f}" y="{bottom - 12:.1f}" font-size="10.5" '
-        f'fill="{pal["muted"]}">{_esc(foot)}</text>'
+        f'fill="{pal["muted"]}">{esc_text(foot)}</text>'
     )
     add(
         f'<text x="{left + width - MARGIN:.1f}" y="{bottom - 12:.1f}" font-size="10.5" '

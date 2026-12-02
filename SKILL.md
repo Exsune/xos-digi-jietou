@@ -77,7 +77,8 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 4. **出图并自检**。退出码 0 才代表成功；非 0 时按错误信息调整参数，不要重复同样的调用。
    🔴 CHECKPOINT：交付前确认退出码是 0、目标文件确实生成了；`warnings` 非空时
    要在回复里复述那条告警（例如多输入门的扇入说明）。
-5. **交付**。SVG 直接给用户看；要贴 GitHub/PR 用 `-f mermaid`；要程序化处理用 `-f json`。
+5. **交付**。SVG 直接给用户看（≤4 变量时图下方已有卡诺图）；要贴 GitHub/PR 用
+   `-f mermaid`；要程序化处理用 `-f json`。
 
 ## 图的读法
 
@@ -90,6 +91,9 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 - **避让**：需要跨列的连线走门行之间的空档，不会从门体后面穿过（因此不会有"线断掉"的错觉）。
 - **彩色**：`--wire-colors net` 时按网络着色——一个输入或一个门的整条扇出同色，跨线弧和
   汇合点也跟着所属网络变色。超过 6 个网络会退回单色并告警，不会循环用色骗人。
+- **卡诺图**：变量数 ≤ 4 时默认附在电路图下方（`--kmap on` 强制到 6 变量，`--kmap off`
+  关闭）。格子值来自网表仿真，与图上方的门必然一致；分组框对应当前式子的每一个乘积项
+  （或与式则圈 0），跨边界的组画成两段，同色即同组。
 
 ## 参数速查
 
@@ -105,6 +109,7 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 | `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
 | `--wire-colors` | `off` / `net` | `off` | 按网络给线路上色，最多 6 个网络 |
+| `--kmap` | `auto` / `on` / `off` | `auto` | 电路图下方附卡诺图：≤4 变量默认开，更多需 `on` |
 | `--minterms` | `"1,3,5,7"` / `"Σm(1,3,5,7)"` | — | 用最小项定义函数，配 `--vars` |
 | `--vars` | `a,b,c` | — | 最小项的变量表，最左为高位 |
 | `-f/--format` | `svg,text,mermaid,json` | `svg` | 可用逗号组合，配合 `-o DIR` |

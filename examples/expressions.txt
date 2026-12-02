@@ -23,6 +23,13 @@ a & b | c & d                                   # --gates NAND --simplify minima
 ~a & b | c                                      # 加 --no-input-inversion；3 门 (NOT+AND+OR)，深度 3
 a & b | c & d                                   # 加 --max-gates 2；报 gate budget exceeded（退出码 1）
 
+# ---------------------------------------------------------------- 卡诺图
+a & b | c & d                                   # 4 变量：默认附卡诺图，2 组（a&b、c&d）
+(a | b) & (c | d)                               # 4 变量：或与式圈 0，2 组（a|b、c|d）
+a ^ b ^ c                                       # 3 变量：棋盘格，无分组（异或没有两级式）
+a & b | c & d & e                               # 5 变量：默认不画，加 --kmap on 得两块面板
+a & b | c & d                                   # 加 --kmap off；只要电路，不要卡诺图
+
 # ---------------------------------------------------------------- 化简演示
 ~(~a & ~b) & c                                  # --simplify minimal；3 门，化简为 a&c | b&c
 (a & b & c) | (a & ~b & d)                      # --simplify minimal；5 门，深度 3

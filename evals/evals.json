@@ -14,6 +14,18 @@
       "status": "not-run"
     },
     {
+      "id": "happy-kmap",
+      "kind": "happy",
+      "prompt": "Draw \"a & b | c & d\" and also show me the Karnaugh map for it",
+      "trigger_expected": true,
+      "pass_criteria": [
+        "Keeps the gate diagram and puts the map below it in the same SVG",
+        "Map axes are Gray-coded 00 01 11 10 and the cells match the diagram",
+        "Groups are outlined per term and listed in a legend"
+      ],
+      "status": "not-run"
+    },
+    {
       "id": "edge-01",
       "kind": "edge",
       "prompt": "Draw \"a & b | c\" but only allow NOR gates and cap the circuit at 3 gates",

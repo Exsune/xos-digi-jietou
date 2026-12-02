@@ -130,6 +130,7 @@ constraint error: two-level minimisation supports at most 12 variables, got 13
 | `-f/--format` | `svg`、`text`、`mermaid`、`json`，可逗号组合；默认 `svg` |
 | `-o/--out` | 单个文件，或目录（多格式 / 无扩展名时按目录处理） |
 | `--check` | 只校验并打印 JSON 报告，不写图 |
+| `--kmap` | `auto`（默认）/ `on` / `off`，见 §13 |
 | `-q/--quiet` | 不打印 stderr 摘要 |
 
 不传 `-o` 时结果写到 stdout；多格式必须配 `-o DIR`，否则报错。
@@ -206,3 +207,32 @@ python scripts/generate_circuit.py \\
 - 输出端子的名字就是 `名称`；`--check` 的 `outputs` 字段会给出 `name` 与 `net`
   （网络被改名时两者相同，共享网络时 `name` 是端子名、`net` 是实际网络）。
 - 每个输出仍然独立做穷举等价校验，失配信息会指明是哪个输出、哪组输入。
+
+## 13. 卡诺图 `--kmap`
+
+`--kmap` 把卡诺图附在电路图下方，和门电路共用一张 SVG。
+
+| 取值 | 行为 |
+|---|---|
+| `auto`（默认） | 变量数 1–4 时画，5 个及以上不画 |
+| `on` | 总是画，1–6 变量；超过 6 个变量报错（退出码 1） |
+| `off` | 从不画 |
+
+```bash
+python scripts/generate_circuit.py "a & b | c & d"                  # 4 变量：默认带图
+python scripts/generate_circuit.py "a & b | c & d & e" --kmap on    # 5 变量：两块面板
+python scripts/generate_circuit.py "a & b | c & d" --kmap off       # 只要电路
+```
+
+- **格值**：把网表在全部 `2^n` 种输入上仿真得到，不是重新解释表达式文本，
+  所以与图上方的门永远一致（化简、反相输出、共享门都不会让两者分叉）。
+- **坐标轴**：Gray 码顺序 `00 01 11 10`；3 变量是 2×4，4 变量是 4×4。
+  5、6 变量在 4×4 之上按 Gray 码分面（`e=0 / e=1`，`ef=00/01/11/10`），每面下方标注取值。
+- **分组框**：来自当前式子的两级形态——与或式圈 1（每个乘积项一个框），或与式圈 0
+  （每个和项一个框）。想要最小覆盖，配 `--simplify minimal`。
+  跨越首尾边界的组画成两段，同色即同组；超过 6 个组时不再画框（颜色不够区分），
+  图下会说明。
+- **多输出**：每个输出一张卡诺图，标题写明输出名（`Karnaugh map — carry`）。
+- 只影响 SVG：`--kmap on` 配 `-f text` 之类的组合会报错（退出码 2），
+  `--kmap off` 与 `auto` 对其它格式无影响。
+- `--check` 的报告里 `kmap` 字段回显该取值，不实际画图。

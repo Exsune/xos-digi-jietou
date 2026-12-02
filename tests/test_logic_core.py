@@ -14,6 +14,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 import logic_core as core  # noqa: E402
+import kmap_render  # noqa: E402
 import svg_render  # noqa: E402
 import generate_circuit as cli  # noqa: E402
 import text_render  # noqa: E402
@@ -365,6 +366,91 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(
                 len(circuit.gates), len([n for n in declared if n.startswith("g_")]), text
             )
+
+
+class KMapTests(unittest.TestCase):
+    """The map is a second view of the same netlist, so it has to agree with it."""
+
+    def circuit(self, text, form="auto", level="basic"):
+        tree = core.simplify(core.parse(text), level, form)
+        return core.build_circuit(
+            tree, expression=text, gates_allowed=list(core.GATE_TYPES),
+            form=form, simplify_level=level,
+        )
+
+    def test_default_is_on_up_to_four_variables(self):
+        self.assertIn("Karnaugh map", svg_render.render_svg(self.circuit("a&b|c&d")))
+        self.assertNotIn("Karnaugh map", svg_render.render_svg(self.circuit("a&b|c&d&e")))
+        forced = svg_render.render_svg(self.circuit("a&b|c&d&e"), kmap="on")
+        self.assertIn("Karnaugh map", forced)
+        self.assertNotIn("Karnaugh map", svg_render.render_svg(self.circuit("a&b|c&d"), kmap="off"))
+
+    def test_every_cell_matches_the_truth_table(self):
+        for text in ("a", "~a", "a&b|c&d", "a^b^c", "a&b|c&d&e", "a&b&c&d|e&f&c&b"):
+            circuit = self.circuit(text, level="basic")
+            tree = core.parse(circuit.simplified)
+            table = dict(
+                (index, value)
+                for index, (_, value) in enumerate(core.truth_table(tree, circuit.inputs))
+            )
+            km = kmap_render.build_maps(circuit)[0]
+            self.assertEqual(km.values, [table[i] for i in range(len(table))], text)
+
+    def test_axes_are_gray_coded(self):
+        km = kmap_render.build_maps(self.circuit("a&b|c&d"))[0]
+        columns = [km.cell_of[(0, 0, c)] for c in range(km.cols)]
+        rows = [km.cell_of[(0, r, 0)] for r in range(km.rows)]
+        self.assertEqual(rows, [0, 4, 12, 8])  # ab = 00 01 11 10
+        self.assertEqual(columns, [0, 1, 3, 2])  # cd = 00 01 11 10
+        svg = svg_render.render_svg(self.circuit("a&b|c&d"))
+        for code in ('>00<', '>01<', '>11<', '>10<'):
+            self.assertIn(code, svg)
+
+    def test_groups_cover_exactly_their_terms(self):
+        km = kmap_render.build_maps(self.circuit("a&b|c&d"))[0]
+        self.assertEqual(km.form, "sop")
+        self.assertEqual([g.text for g in km.groups], ["a & b", "c & d"])
+        self.assertEqual(sorted(km.groups[0].cells), [12, 13, 14, 15])
+        self.assertEqual(sorted(km.groups[1].cells), [3, 7, 11, 15])
+
+    def test_a_group_that_wraps_is_split_into_runs(self):
+        self.assertEqual(sorted(map(sorted, kmap_render._runs([0, 3], 4))), [[0], [3]])
+        self.assertEqual(kmap_render._runs([0, 1], 4), [[0, 1]])
+        self.assertEqual(kmap_render._runs([0, 1, 2, 3], 4), [[0, 1, 2, 3]])
+        self.assertEqual(kmap_render._runs([], 4), [])
+
+    def test_product_of_sums_groups_the_zeros(self):
+        km = kmap_render.build_maps(self.circuit("(a|b)&(c|d)", form="pos"))[0]
+        self.assertEqual(km.form, "pos")
+        self.assertEqual([g.value for g in km.groups], [0, 0])
+        self.assertEqual(sorted(km.groups[0].cells), [0, 1, 2, 3])  # a=b=0
+        self.assertEqual(sorted(km.groups[1].cells), [0, 4, 8, 12])  # c=d=0
+
+    def test_xor_has_no_two_level_form(self):
+        km = kmap_render.build_maps(self.circuit("a^b^c"))[0]
+        self.assertEqual(km.form, "none")
+        self.assertEqual(km.groups, [])
+        self.assertIn("no two-level form to group", svg_render.render_svg(self.circuit("a^b^c")))
+
+    def test_five_variables_split_into_panes(self):
+        km = kmap_render.build_maps(self.circuit("a&b|c&d&e"))[0]
+        self.assertEqual((km.rows, km.cols, km.panes), (4, 4, 2))
+        # e=0 and e=1 cover disjoint halves of the cells
+        left = {km.cell_of[(0, r, c)] for r in range(4) for c in range(4)}
+        right = {km.cell_of[(1, r, c)] for r in range(4) for c in range(4)}
+        self.assertEqual(left | right, set(range(32)))
+        self.assertFalse(left & right)
+
+    def test_one_map_per_output(self):
+        items = [("s", core.parse("a ^ b ^ cin")), ("cout", core.parse("a & b | cin & (a ^ b)"))]
+        circuit = core.build_multi(
+            items, expression="fa", gates_allowed=list(core.GATE_TYPES)
+        )
+        maps = kmap_render.build_maps(circuit)
+        self.assertEqual([m.label for m in maps], ["s", "cout"])
+        for km, (_, tree) in zip(maps, items):
+            table = [v for _, v in core.truth_table(tree, circuit.inputs)]
+            self.assertEqual(km.values, table)
 
 
 class CliTests(unittest.TestCase):

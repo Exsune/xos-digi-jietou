@@ -747,6 +747,7 @@ class Circuit:
     input_inversion: bool
     warnings: list[str] = field(default_factory=list)
     output_names: list[str] = field(default_factory=list)
+    trees: list[Node] = field(default_factory=list)  # realised function per output
 
     def output_label(self, index: int) -> str:
         """Name shown next to the terminal; falls back to the net name."""
@@ -952,7 +953,7 @@ class _Mapper:
         return Pin(self.emit("NOR", partials), False)
 
 
-def _as_sop_terms(node: Node) -> list[list[tuple[str, bool]]] | None:
+def as_sop_terms(node: Node) -> list[list[tuple[str, bool]]] | None:
     """If *node* is a sum of products of literals, return it; else None."""
     sums = node.args if node.op == "OR" else (node,)
     terms: list[list[tuple[str, bool]]] = []
@@ -970,7 +971,7 @@ def _as_sop_terms(node: Node) -> list[list[tuple[str, bool]]] | None:
     return terms
 
 
-def _as_pos_sums(node: Node) -> list[list[tuple[str, bool]]] | None:
+def as_pos_sums(node: Node) -> list[list[tuple[str, bool]]] | None:
     """If *node* is a product of sums of literals, return it; else None."""
     products = node.args if node.op == "AND" else (node,)
     sums: list[list[tuple[str, bool]]] = []
@@ -1093,6 +1094,7 @@ def build_multi(
         gates_allowed=tuple(allowed),
         input_inversion=allow_input_inversion,
         output_names=names,
+        trees=[node for _, node in items],
     )
 
     _check_limits(circuit, max_gates, max_levels)
@@ -1101,8 +1103,8 @@ def build_multi(
 
 def _map_function(mapper: "_Mapper", tree: Node, out_name: str) -> Pin:
     """One output: prefer a two-level shape when the gate set makes it natural."""
-    sop_terms = _as_sop_terms(tree)
-    pos_sums = _as_pos_sums(tree)
+    sop_terms = as_sop_terms(tree)
+    pos_sums = as_pos_sums(tree)
     has_and, has_or = "AND" in mapper.allowed, "OR" in mapper.allowed
 
     if sop_terms is not None and has_and and has_or:

@@ -27,6 +27,7 @@ import svg_render  # noqa: E402
 import text_render  # noqa: E402
 
 FORMATS = ("svg", "text", "mermaid", "json")
+KMAX = 6  # the largest Karnaugh map the renderer draws
 MAX_EXPRESSION_CHARS = 4000
 MAX_VARIABLES = 16
 MAX_VAR_NAME = 12
@@ -86,6 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--wire-colors", default="off", choices=("off", "net"),
         help="colour wires by net (up to 6 nets) or keep them monochrome (default: off)",
+    )
+    p.add_argument(
+        "--kmap", default="auto", choices=("auto", "on", "off"),
+        help="append a Karnaugh map below the diagram: auto = draw it while the "
+             "function has at most four variables (default), on = always (up to "
+             "six), off = never",
     )
     p.add_argument(
         "--symbols", default="gb", choices=("gb", "ansi", "ieee", "us"),
@@ -366,6 +373,17 @@ def main(argv: list[str] | None = None) -> int:
                 "some gates have more than two inputs (multi-input gate symbol)"
             )
 
+        if args.kmap == "on":
+            n_inputs = len(circuit.inputs)
+            if n_inputs == 0:
+                raise Fail("--kmap on needs at least one input variable to map")
+            if n_inputs > KMAX:
+                raise Fail(
+                    f"a Karnaugh map covers up to {KMAX} variables, this function has "
+                    f"{n_inputs}; use --kmap off",
+                    1,
+                )
+
         wire_colors = args.wire_colors
         if wire_colors == "net":
             nets = len(circuit.inputs) + len(circuit.constants) + len(circuit.gates)
@@ -397,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
                 "form": form,
                 "symbols": args.symbols,
                 "wire_colors": wire_colors,
+                "kmap": args.kmap,
                 "warnings": circuit.warnings,
             }
             print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -409,12 +428,14 @@ def main(argv: list[str] | None = None) -> int:
             if f not in FORMATS:
                 raise Fail(f"unknown format {f!r}; valid formats are {', '.join(FORMATS)}")
         formats = list(dict.fromkeys(formats))
+        if args.kmap == "on" and "svg" not in formats:
+            raise Fail("--kmap on draws into the SVG; add svg to --format")
 
         rendered = {
             "svg": lambda: svg_render.render_svg(
                 circuit, theme=args.theme, symbols=args.symbols,
                 title=args.title, show_nets=args.show_nets,
-                wire_colors=wire_colors,
+                wire_colors=wire_colors, kmap=args.kmap,
             ),
             "text": lambda: text_render.render_text(circuit),
             "mermaid": lambda: text_render.render_mermaid(circuit),
