@@ -6,6 +6,8 @@ description: >
   变成门电路"、"化简布尔表达式并出图"、"用 NAND/NOR 实现这个逻辑"、"数字逻辑作业
   图"、"full adder 电路图"等请求。支持限定门种类、控制输入反相、选择化简级别、
   限制门数/层级、变量命名规范化与明暗主题，并对结果做穷举真值表自检。
+  支持教材式简写直接输入：`F=AB+CD`、`Y=A'B+AB'`、`(A+B)(C+D)`、`A̅B`、
+  `S=A⊕B⊕Ci`，不必先改写成 `&`/`|`。
 ---
 
 # xos-digi-jietou — 逻辑表达式 → 简洁电路图
@@ -43,6 +45,7 @@ description: >
 
 ```bash
 python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
+python scripts/generate_circuit.py "F = AB + CD" -o f.svg          # 教材式简写也能直接给
 python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR --symbols ansi -o sum.svg
 python scripts/generate_circuit.py "a&b|c&d" --gates NAND --simplify minimal -o nand.svg
 python scripts/generate_circuit.py "a & b | c" -f mermaid          # 打印到 stdout
@@ -59,12 +62,14 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 
 ## 工作流
 
-1. **取表达式**。用户没给就追问一句，不要猜。允许 `& | ^ ~ ! ' + *` 和
-   `AND OR NOT XOR` 关键字，运算符必须显式书写（`a'b` 要写成 `a' & b`）。
+1. **取表达式**。用户没给就追问一句，不要猜。**照抄用户的写法**即可：教材式的
+   `F=AB+CD`、`Y=A'B+AB'`、`(A+B)(C+D)`、`S=A⊕B⊕Ci` 都能原样传入，脚本先归一化
+   再解析（`--notation auto`，默认）。也接受 `& | ^ ~ ! ' + *` 与 `AND OR NOT XOR`。
    输入可以是三种形态：单条表达式；`名称 = 表达式; 名称 = 表达式`（多输出）；
    `--minterms "1,3,5,7" --vars a,b,c`（真值表，`--vars` 从左到右是高位到低位）。
-   🛑 STOP：表达式有歧义就停下来问——缺运算符的 `ab`、给的是真值表、变量名像
-   英文单词——问清再动手，不要按自己的理解画。
+   🛑 STOP：**不要替用户改写表达式**。把 `AB` 手动改成 `A & B`、把 `A'B` 拆错、
+   把 `(A+B)(C+D)` 漏掉一个与——这些错都来自手改。只有真的缺内容（`A+`、
+   括号没闭合、两套变量名混用）才停下来问，其余原样传，让脚本报位置。
 2. **确认三个会改变结果的参数**（其余用默认值即可）：
    - `--gates`：门集合是否限定？默认全开（AND/OR/NOT/NAND/NOR/XOR/XNOR）
    - `--no-input-inversion`：是否禁止反相输入（默认允许）
@@ -85,15 +90,46 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 - **门符号**：`--symbols gb`（默认，国标/IEC）用矩形加限定符 `&`(与)、`≥1`(或)、
   `=1`(异或)、`1`(非)，取反画成输出端小圆圈；`--symbols ansi` 用 IEEE 特征形状
   （`ieee`、`us` 是同一选项的别名）。
-- **端子**：左侧输入、右侧输出都是实心方块，旁边是信号名，输出写 `F = ...`。
+- **端子**：左侧输入、右侧输出都是实心方块，旁边是信号名；默认输出写 `F = ...`，
+  用户自己命名的输出（`F=AB+CD`、`carry=...`）直接写名字。
 - **连线**：正交走线，扇出汇合处有实心圆点；**两条线交叉时横向那条画半圆跨线弧**，
   跨线不加点，所以"有点=连接、有弧=不连接"。
 - **避让**：需要跨列的连线走门行之间的空档，不会从门体后面穿过（因此不会有"线断掉"的错觉）。
 - **彩色**：`--wire-colors net` 时按网络着色——一个输入或一个门的整条扇出同色，跨线弧和
   汇合点也跟着所属网络变色。超过 6 个网络会退回单色并告警，不会循环用色骗人。
+- **输入写法**：默认按教材习惯读——大写字母连写是相乘（`AB` = `A & B`），
+  相邻操作数是相乘（`A'B`、`(A+B)(C+D)`），`+` 是或、`'` 是取反；含小写字母的
+  名字（`cin`、`Cin`、`sel0`）整体是一个变量。完整规则见下节。
 - **卡诺图**：变量数 ≤ 4 时默认附在电路图下方（`--kmap on` 强制到 6 变量，`--kmap off`
   关闭）。格子值来自网表仿真，与图上方的门必然一致；分组框对应当前式子的每一个乘积项
   （或与式则圈 0），跨边界的组画成两段，同色即同组。
+
+## 输入写法：教材式简写直接可用
+
+默认 `--notation auto`，下面这些写法都按左侧含义解析，不需要先改写：
+
+| 用户写的 | 读作 | 规则 |
+|---|---|---|
+| `F = AB + CD` | `F = A & B \| C & D` | 全大写字母连写 = 相乘，`+` = 或 |
+| `Y = A'B + AB'` | `A' & B \| A & B'` | `'` 是后缀取反，紧贴操作数 |
+| `(A+B)(C+D)` | `(A \| B) & (C \| D)` | 括号相邻 = 相乘 |
+| `A B`、`a'b` | `A & B`、`a' & b` | 空格/相邻也算相乘 |
+| `A·B`、`A∧B`、`A∨B`、`A⊕B`、`¬A` | `A & B`、`A \| B`、`A ^ B`、`~A` | Unicode 运算符同义 |
+| `A̅B`（字母带 U+0305） | `~A & B` | PDF 复制来的上划线 = 取反 |
+| `cin`、`Cin`、`sel0` | 一个变量 | 含小写字母或数字 ⇒ 一个名字，不拆 |
+| `EN & CLK` | `E & N & C & L & K` ⚠️ | 全大写多字母会被拆；这类信号名写成 `En`，或加 `--notation strict` 并显式写运算符 |
+
+三档开关：
+
+| `--notation` | 行为 |
+|---|---|
+| `auto`（默认） | 上面这张表；已有运算符的表达式一个字节都不改 |
+| `textbook` | 连小写连写也拆：`ab` → `a & b`（此时多字母名字要自己避开） |
+| `strict` | 关闭全部简写：`AB` 是一个变量，相邻操作数报错（旧行为，做回归时用） |
+
+改写只发生在输入端，脚本会打印 `note: read 'AB+CD' as 'A & B | C & D'`；
+图标题仍显示用户原来的写法。内部重新解析（自检、卡诺图）一律走严格模式，
+所以归一化不可能悄悄改变逻辑。
 
 ## 参数速查
 
@@ -109,6 +145,7 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 | `--symbols` | `gb` / `ansi`（`ieee`、`us` 同义） | `gb` | 门符号体系：国标(GB/T 4728) / 国际通用(IEEE) |
 | `--theme` | `light` / `dark` | `light` | 配色：纸面黑白 / 深色 |
 | `--wire-colors` | `off` / `net` | `off` | 按网络给线路上色，最多 6 个网络 |
+| `--notation` | `auto` / `textbook` / `strict` | `auto` | 表达式写法：教材式简写自动展开，见上节 |
 | `--kmap` | `auto` / `on` / `off` | `auto` | 电路图下方附卡诺图：≤4 变量默认开，更多需 `on` |
 | `--minterms` | `"1,3,5,7"` / `"Σm(1,3,5,7)"` | — | 用最小项定义函数，配 `--vars` |
 | `--vars` | `a,b,c` | — | 最小项的变量表，最左为高位 |
@@ -131,6 +168,7 @@ python scripts/generate_circuit.py "sum = a ^ b ^ cin; carry = a & b | a & cin |
 |---|---|
 | 退出码 1 `gate/level budget exceeded` | 照提示改 `--simplify minimal`，或放宽 `--max-gates` / `--max-levels`；仍不行就换门集合 |
 | 退出码 2 `invalid expression: position N: ...` | 按位置修表达式，或读 `references/expression-syntax.md`；同一调用别重试 |
+| 退出码 2 `missing operator before ...` | 只有在 `--notation strict` 下才会出现；去掉该参数即可用简写 |
 | 退出码 3 | 输出路径不可写：写到用户目录，别写进 skill 目录 |
 | 退出码 0 但图不对 | 用 `--check` 看 `simplified` 与 `gates`，再换 `--symbols` / `--simplify` 重出 |
 | `can't open file 'scripts/...'` | 没在 skill 目录下执行：`cd` 过去，或用绝对路径 |

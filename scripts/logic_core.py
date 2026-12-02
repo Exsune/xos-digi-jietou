@@ -346,6 +346,151 @@ def parse(text: str) -> Node:
 
 
 # --------------------------------------------------------------------------
+# Notation: read what people actually write on paper
+# --------------------------------------------------------------------------
+#
+# ``parse`` is strict on purpose (see references/expression-syntax.md): with
+# implicit AND, "ab" could be one name or two variables, and no rule can tell
+# them apart. This pass resolves that by convention instead of by guessing, and
+# it is opt-in at the edges, so every internal re-parse stays byte-exact.
+
+NOTATION_MODES = ("auto", "textbook", "strict")
+
+_SCAN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|&&|\|\||\s+|.")
+# textbooks print negation as an overline; a PDF copy hands it over as a
+# combining macron after the letter (A + U+0305)
+_OVERLINE_RE = re.compile("([A-Za-z0-9_])[\u0304\u0305]")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ALPHA_RUN_RE = re.compile(r"[A-Za-z]+")
+_CAPITAL_RUN_RE = re.compile(r"[A-Z]+")
+
+# a piece that ends an operand, and one that begins one: these are the two
+# sides of a juxtaposition, the place where a missing AND has to be inserted
+_TAIL_CHARS = {")", "'", "\u2032"}
+_HEAD_CHARS = {"(", "~", "!", "\u00ac"}
+
+# rewritten text is printed back to the user, so it is spelled one way only
+_CHAR_CANON = {
+    "+": "|", "\u2228": "|", "||": "|",
+    "*": "&", "\u00b7": "&", "\u2227": "&", "&&": "&",
+    "\u2295": "^",
+    "!": "~", "\u00ac": "~",
+}
+_WORD_CANON = {"AND": "&", "OR": "|", "XOR": "^", "NOT": "~"}
+
+
+def _is_word_operator(word: str) -> bool:
+    """Mirror what :func:`tokenize` treats as a keyword, and nothing else."""
+    upper = word.upper()
+    return upper in _KEYWORDS and (word.isupper() or word == word.lower())
+
+
+def _expand_word(word: str, known: set[str], mode: str) -> list[str]:
+    """Split a glued run of letters into single-letter variables.
+
+    The convention is the one on paper: capitals are single-letter variables,
+    so ``AB`` is ``A & B``. A name that is not all capitals (``Cin``, ``sel0``)
+    or one listed in *known* keeps its spelling, which leaves a way out for
+    names such as ``EN`` that really are one signal.
+    """
+    if word in known or len(word) < 2:
+        return [word]
+    if mode == "textbook" and _ALPHA_RUN_RE.fullmatch(word):
+        return list(word)
+    if _CAPITAL_RUN_RE.fullmatch(word):
+        return list(word)
+    return [word]
+
+
+def _ends_operand(kind: str, text: str) -> bool:
+    return kind in ("IDENT", "NUM") or (kind == "CHAR" and text in _TAIL_CHARS)
+
+
+def _starts_operand(kind: str, text: str) -> bool:
+    if kind in ("IDENT", "NUM"):
+        return True
+    if kind == "WORDOP":
+        return text.upper() == "NOT"  # "A NOT B" reads as "A & NOT B"
+    return kind == "CHAR" and text in _HEAD_CHARS
+
+
+def normalize_notation(text: str, names: Iterable[str] = (), mode: str = "auto") -> str:
+    """Rewrite textbook shorthand as explicit operators, or return *text* as is.
+
+    ``mode`` is one of :data:`NOTATION_MODES`:
+
+    ``strict``
+        no change; ``AB`` stays a single variable and juxtaposition is an
+        error, exactly like :func:`parse`.
+    ``auto``
+        an all-capital run of letters is a product (``AB`` -> ``A & B``), and
+        two operands side by side are ANDed (``A'B``, ``A(B)``, ``(A+B)(C+D)``).
+        Anything with a lowercase letter or a digit keeps its spelling.
+    ``textbook``
+        as ``auto``, but any run of letters is split, so ``ab`` is ``a & b``
+        too; multi-letter names then have to be listed in *names*.
+
+    Only ``&`` is ever inserted; ``+``, ``*``, ``'``, ``^`` and the keywords
+    already mean what they mean to :func:`parse`. When nothing changes the
+    original string is returned untouched, so error positions stay exact and
+    re-parsing a canonical expression is a no-op.
+
+    An overline (a letter followed by U+0305 or U+0304, which is what copying
+    from a PDF gives) becomes ``~``. Overlines only appear in textbook writing,
+    so one of them also turns on the ``textbook`` reading of glued lowercase.
+    """
+    if mode not in NOTATION_MODES:
+        raise LogicError(
+            f"unknown notation {mode!r}; use one of {', '.join(NOTATION_MODES)}"
+        )
+    if mode == "strict":
+        return text
+    known = set(names)
+
+    flat = _OVERLINE_RE.sub(lambda m: "~" + m.group(1), text)
+    # an overline only ever appears in a textbook, where variables are single
+    # letters: seeing one is proof enough to read glued lowercase as a product
+    effective = "textbook" if flat != text else mode
+    pieces: list[tuple[str, str]] = []
+    split = False
+    for m in _SCAN_RE.finditer(flat):
+        raw = m.group()
+        if raw.isspace():
+            continue
+        if _IDENT_RE.fullmatch(raw):
+            if _is_word_operator(raw):
+                pieces.append(("WORDOP", raw))
+                continue
+            parts = _expand_word(raw, known, effective)
+            split = split or len(parts) > 1
+            pieces.extend(("IDENT", part) for part in parts)
+        elif raw.isdigit():
+            pieces.append(("NUM", raw))
+        else:
+            pieces.append(("CHAR", raw))
+
+    out = ""
+    joined = False
+    prefix = False  # a "~" hugs the operand it negates
+    prev: tuple[str, str] | None = None
+    for kind, raw in pieces:
+        if prev is not None and _ends_operand(*prev) and _starts_operand(kind, raw):
+            out += " &"
+            joined = True
+        token = _WORD_CANON.get(raw.upper(), raw) if kind == "WORDOP" else _CHAR_CANON.get(raw, raw)
+        if out and (token in _TAIL_CHARS or prefix):
+            out += token  # a postfix ' and a negated operand stay attached
+        else:
+            out += " " + token
+        prefix = token == "~"
+        prev = (kind, raw)
+    if not (split or joined):
+        return flat if flat != text else text
+    # brackets close up against what they hold, the rest stays spaced
+    return out.replace("( ", "(").replace(" )", ")").strip()
+
+
+# --------------------------------------------------------------------------
 # Evaluation / inspection
 # --------------------------------------------------------------------------
 

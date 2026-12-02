@@ -100,6 +100,14 @@ def build_parser() -> argparse.ArgumentParser:
              "ansi = IEEE distinctive shapes, also accepted as ieee / us (default: gb)",
     )
     p.add_argument(
+        "--notation", default="auto", choices=core.NOTATION_MODES,
+        help="how to read the expression: auto = textbook shorthand is accepted "
+             "(AB is A&B, A'B and A(B) are ANDed; names with a lowercase letter "
+             "such as Cin keep their spelling), textbook = also split lowercase "
+             "runs (ab is a&b), strict = require every operator explicitly "
+             "(default: auto)",
+    )
+    p.add_argument(
         "--minterms", metavar="LIST",
         help='build the function from minterms, e.g. "1,3,5,7" or "Σm(1,3,5,7)"; needs --vars',
     )
@@ -291,7 +299,16 @@ def read_functions(args) -> tuple[str, list[tuple[str, "core.Node"]]]:
     if args.vars:
         raise Fail("--vars is only used together with --minterms")
     text = read_expression(args)
-    return text, [(name, core.parse(expr)) for name, expr in split_functions(text)]
+    items: list[tuple[str, "core.Node"]] = []
+    for name, expr in split_functions(text):
+        # the shorthand is resolved here, at the one place where user text
+        # enters, so every internal re-parse of a canonical expression stays
+        # strict and unchanged
+        normalised = core.normalize_notation(expr, mode=args.notation)
+        if normalised != expr and not args.quiet:
+            print(f"note: read {expr!r} as {normalised!r}", file=sys.stderr)
+        items.append((name, core.parse(normalised)))
+    return text, items
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -416,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
                 "symbols": args.symbols,
                 "wire_colors": wire_colors,
                 "kmap": args.kmap,
+                "notation": args.notation,
                 "warnings": circuit.warnings,
             }
             print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -453,6 +453,122 @@ class KMapTests(unittest.TestCase):
             self.assertEqual(km.values, table)
 
 
+class NotationTests(unittest.TestCase):
+    """Textbook shorthand: ``F=AB+CD`` has to mean ``A & B | C & D``."""
+
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(list(argv) + ["--quiet"])
+        return code, buf.getvalue()
+
+    @staticmethod
+    def values(tree):
+        return [v for _, v in core.truth_table(tree, core.variables_of(tree))]
+
+    def test_capitals_glued_together_are_a_product(self):
+        for text, expected in (
+            ("AB+CD", ["A", "B", "C", "D"]),
+            ("A'B+AB'", ["A", "B"]),
+            ("(A+B)(C+D)", ["A", "B", "C", "D"]),
+            ("A B", ["A", "B"]),
+            ("AB", ["A", "B"]),
+            ("AB'", ["A", "B"]),
+        ):
+            tree = core.parse(core.normalize_notation(text))
+            self.assertEqual(core.variables_of(tree), expected, text)
+
+    def test_shorthand_keeps_the_function(self):
+        for shorthand, explicit in (
+            ("AB+CD", "a & b | c & d"),
+            ("A'B+AB'", "a' & b | a & b'"),
+            ("(A+B)(C+D)", "(a | b) & (c | d)"),
+            ("AB+CD+AC", "a&b | c&d | a&c"),
+        ):
+            short = core.parse(core.normalize_notation(shorthand))
+            self.assertEqual(self.values(short), self.values(core.parse(explicit)), shorthand)
+
+    def test_names_with_a_lowercase_letter_keep_their_spelling(self):
+        for text, expected in (
+            ("cin & x", ["cin", "x"]),
+            ("Cin&En", ["Cin", "En"]),
+            ("sel0 | sel1", ["sel0", "sel1"]),
+        ):
+            tree = core.parse(core.normalize_notation(text))
+            self.assertEqual(core.variables_of(tree), expected, text)
+
+    def test_a_declared_name_is_never_split(self):
+        self.assertEqual(core.normalize_notation("AB & C", names=["AB"]), "AB & C")
+        self.assertEqual(
+            core.variables_of(core.parse(core.normalize_notation("AB & C", names=["AB"]))),
+            ["AB", "C"],
+        )
+
+    def test_rewriting_stops_at_the_edges(self):
+        """Canonical text must survive a re-parse: the map and the report both do it."""
+        for text in ("a & b | c", "~(a & b) & (c | d)", "A & B & C", "a^b^c"):
+            rewritten = core.normalize_notation(text)
+            self.assertEqual(
+                core.node_to_text(core.parse(rewritten)),
+                core.node_to_text(core.parse(text)),
+                text,
+            )
+
+    def test_double_operators_survive_a_rewrite(self):
+        tree = core.parse(core.normalize_notation("AB&&CD"))
+        self.assertEqual(core.variables_of(tree), ["A", "B", "C", "D"])
+        self.assertEqual(core.normalize_notation("a && b"), "a && b")
+
+    def test_an_overline_is_negation(self):
+        """A PDF copy turns the printed overline into a combining macron."""
+        self.assertEqual(
+            core.normalize_notation("A\u0305B + AB\u0305"), "~A & B | A & ~B"
+        )
+        # seeing one is proof of textbook writing, so glued lowercase is a product
+        tree = core.parse(core.normalize_notation("x\u0305y\u0305 + xy"))
+        self.assertEqual(core.variables_of(tree), ["x", "y"])
+        self.assertEqual(self.values(tree), [1, 0, 0, 1])
+
+    def test_cli_reads_f_equals_ab_plus_cd(self):
+        code, out = self.run_cli(["F=AB+CD", "--check"])
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["variables"], ["A", "B", "C", "D"])
+        self.assertEqual(report["expression"], "F=AB+CD")
+        self.assertEqual(report["simplified"], "A & B | C & D")
+        self.assertEqual(report["notation"], "auto")
+
+    def test_strict_keeps_one_variable_per_word(self):
+        code, out = self.run_cli(["AB+CD", "--notation", "strict", "--check"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["variables"], ["AB", "CD"])
+
+    def test_textbook_also_splits_lowercase(self):
+        code, out = self.run_cli(["ab", "--check"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["variables"], ["ab"])
+        code, out = self.run_cli(["ab", "--notation", "textbook", "--check"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["variables"], ["a", "b"])
+
+    def test_an_explicit_expression_is_untouched(self):
+        """The default stays byte-identical for input that already has operators."""
+        self.assertEqual(core.normalize_notation("a&b|c&d"), "a&b|c&d")
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for mode in ("auto", "strict"):
+                path = os.path.join(tmp, f"{mode}.svg")
+                code, _ = self.run_cli(["a&b|c&d", "--notation", mode, "-o", path])
+                self.assertEqual(code, 0)
+                with open(path, encoding="utf-8") as fh:
+                    paths.append(fh.read())
+            self.assertEqual(paths[0], paths[1])
+
+    def test_an_unknown_notation_is_rejected(self):
+        with self.assertRaises(core.LogicError):
+            core.normalize_notation("a & b", mode="loose")
+
+
 class CliTests(unittest.TestCase):
     """The command line is the whole user interface, so its contracts are tested."""
 

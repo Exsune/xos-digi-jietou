@@ -14,6 +14,7 @@ python scripts/generate_circuit.py "<expression>" [options]
 | `--expr-file PATH` | 从 UTF-8 文本文件读取（首尾空白会被去除，空文件报错） |
 | `--minterms LIST` | 用最小项定义函数，见 §11 |
 | `--vars A,B,C` | 最小项的变量表，最左为高位 |
+| `--notation MODE` | 表达式写法：`auto`（默认）/ `textbook` / `strict`，见 §14 |
 
 位置参数与 `--expr-file` 互斥；`--minterms` 与这两者互斥；都不给时报 "no expression given"。
 
@@ -236,3 +237,29 @@ python scripts/generate_circuit.py "a & b | c & d" --kmap off       # 只要电�
 - 只影响 SVG：`--kmap on` 配 `-f text` 之类的组合会报错（退出码 2），
   `--kmap off` 与 `auto` 对其它格式无影响。
 - `--check` 的报告里 `kmap` 字段回显该取值，不实际画图。
+
+## 14. 表达式写法 `--notation`
+
+输入端先把纸上的写法归一化成显式运算符，再交给严格的解析器。三档：
+
+| 取值 | 全大写连写 `AB` | 小写连写 `ab` | 相邻操作数 `a'b` | 适用 |
+|---|---|---|---|---|
+| `auto`（默认） | 拆成 `A & B` | 保持 `ab` 一个变量 | 补 `&` | 教材式写法；已有的显式写法一个字节都不改 |
+| `textbook` | 拆 | 拆成 `a & b` | 补 `&` | 连小写连写也按乘积读；多字母名字须自己避开 |
+| `strict` | 保持 `AB` 一个变量 | 保持 | 报 `missing operator` | 旧行为、逐字节回归、变量名是大写缩写 |
+
+```bash
+python scripts/generate_circuit.py "F = AB + CD"                 # A & B | C & D
+python scripts/generate_circuit.py "Y = A'B + AB'"              # A' & B | A & B'
+python scripts/generate_circuit.py "(A+B)(C+D)"                 # (A | B) & (C | D)
+python scripts/generate_circuit.py "EN & CLK" --notation strict # EN、CLK 两个变量
+```
+
+- 只补 `&`。`+ * · ∧ ∨ ⊕ ¬ !` 与关键字本来就有含义，含义不变；改写后的文本统一
+  写成 `& | ^ ~`，并在 stderr 打印 `note: read 'AB+CD' as 'A & B | C & D'`。
+- 含小写字母、数字或下划线的标识符（`cin`、`Cin`、`sel0`、`a_1`）整体是一个变量名，
+  只有 `textbook` 才会拆。
+- 归一化只发生在读取表达式这一步；自检、卡诺图、JSON 等内部重解析都走 `strict`，
+  所以不会出现二次改写。
+- `--check` 的报告里 `notation` 字段回显该取值。
+- 语法细节与规则来源见 [`expression-syntax.md`](expression-syntax.md) §3。

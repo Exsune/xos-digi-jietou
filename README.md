@@ -21,6 +21,10 @@
   后面穿过；国标（GB/T 4728）与国际通用（IEEE）两套门符号。
 - **两种符号体系**：`--symbols gb`（默认）矩形门 + `&`/`≥1`/`=1`/`1`；`--symbols ansi`
   特征形状。
+- **按纸上的写法输入**：`F = AB + CD`、`Y = A'B + AB'`、`(A+B)(C+D)`、`S = A⊕B⊕Ci`
+  都能原样传入——大写连写是相乘、相邻操作数是相乘、`+` 是或、`'` 是取反，
+  含小写字母的名字（`cin`、`Cin`）整体保留。脚本会打印 `note: read 'AB+CD' as
+  'A & B | C & D'`，图标题仍是你原来的写法。
 - **卡诺图**：4 变量以内默认把卡诺图附在电路图下方（Gray 码坐标轴、跨边界分组、分组图例），
   格值取自网表仿真而不是抄表达式，所以与图上方的门必然一致。
 
@@ -35,8 +39,9 @@
 git clone <repo-url> xos-digi-jietou
 cd xos-digi-jietou
 
-# 1. 基本出图
+# 1. 基本出图（教材式写法也可以：F = AB + CD）
 python scripts/generate_circuit.py "a & b | c & d" -o circuit.svg
+python scripts/generate_circuit.py "F = AB + CD" -o f.svg
 
 # 2. 全加器 Sum，保留异或门，国际通用符号
 python scripts/generate_circuit.py "a ^ b ^ cin" --gates XOR,AND,OR --symbols ansi -o fa-sum.svg
@@ -69,7 +74,20 @@ python scripts/generate_circuit.py --minterms "1,3,5,7" --vars a,b,c -o y.svg
 优先级  NOT > AND > XOR > OR，可用括号改变
 ```
 
-运算符必须显式：`a'b` 要写成 `a' & b`，`ab` 要写成 `a & b`。
+默认（`--notation auto`）还接受教材式简写，直接照抄不用改写：
+
+```
+F = AB + CD        ->  F = A & B | C & D        大写连写 = 相乘
+Y = A'B + AB'      ->  A' & B | A & B'          ' 是后缀取反
+(A+B)(C+D)         ->  (A | B) & (C | D)        相邻操作数 = 相乘
+S = A ⊕ B ⊕ Ci     ->  S = A ^ B ^ Ci           Unicode 运算符同义
+A̅B + AB̅           ->  ~A & B | A & ~B          从 PDF 复制来的上划线也算取反
+cin、Cin、sel0     ->  一个变量                  含小写字母/数字的名字整体保留
+```
+
+规则只有三条：全大写连写是相乘、两个操作数相邻补 `&`、含小写字母的名字不拆。
+所以 `EN`、`CLK` 这类全大写信号名会被拆开，请写成 `En`，或加 `--notation strict`
+（关闭全部简写）并显式写运算符；`--notation textbook` 连 `ab` 也拆成 `a & b`。
 变量名以字母或 `_` 开头，仅含字母数字下划线，长度 ≤ 12，最多 16 个变量。
 细节见 [`references/expression-syntax.md`](references/expression-syntax.md)。
 

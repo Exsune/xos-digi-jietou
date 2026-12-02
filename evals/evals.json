@@ -14,6 +14,18 @@
       "status": "not-run"
     },
     {
+      "id": "happy-textbook",
+      "kind": "happy",
+      "prompt": "这是我的作业：F=AB+CD，画成逻辑电路图",
+      "trigger_expected": true,
+      "pass_criteria": [
+        "Passes the expression through unchanged (no hand rewriting to A&B|C&D)",
+        "Reads AB and CD as products of single-letter variables: 4 inputs, 3 gates",
+        "Shows the note that the shorthand was expanded, and keeps F=AB+CD as the title"
+      ],
+      "status": "not-run"
+    },
+    {
       "id": "happy-kmap",
       "kind": "happy",
       "prompt": "Draw \"a & b | c & d\" and also show me the Karnaugh map for it",

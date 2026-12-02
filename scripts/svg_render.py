@@ -241,10 +241,11 @@ class Layout:
             self.signal_node[g.output] = f"gate:{g.gid}"
 
         single = len(c.outputs) == 1
-        prefix = "F = " if single else ""
         out_ids = []
         for i, out in enumerate(c.outputs):
             name = c.output_label(i)
+            # "F = ..." only for the unnamed default; a chosen name speaks for itself
+            prefix = "F = " if single and name == "y" else ""
             if out.sig in c.constants:
                 label = f"{prefix}{c.constants[out.sig]}"
             else:

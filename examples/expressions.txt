@@ -5,6 +5,16 @@
 #
 # 常用开关：--symbols gb|ansi 门符号   --theme light|dark 配色   -f svg|text|mermaid|json
 #
+# ---------------------------------------------------------------- 教材式写法（--notation auto，默认）
+F = AB + CD                                     # 读作 A & B | C & D；3 门，深度 2，附卡诺图
+Y = A'B + AB'                                   # 读作 A' & B | A & B'；异或，3 门，深度 2
+(A+B)(C+D)                                      # 括号相邻即与；3 门，深度 2
+A B + C D                                       # 空格也算相邻；3 门，深度 2
+S = A ⊕ B ⊕ Ci                                  # Unicode 异或；--gates XOR,AND,OR；2 门，深度 2
+a'b + ab'                                       # 小写连写默认不拆；加 --notation textbook 才当 a&b
+EN & CLK                                        # 默认拆成 E&N&C&L&K；要两个变量加 --notation strict
+A̅B + AB̅                                         # 上划线（U+0305）= 取反，从 PDF 复制常见
+
 # ---------------------------------------------------------------- 基础
 a & b | c & d                                   # 默认；3 门 (ANDx2 ORx1)，深度 2
 (a | b) & (c | d)                               # 默认；3 门 (ANDx1 ORx2)，深度 2
